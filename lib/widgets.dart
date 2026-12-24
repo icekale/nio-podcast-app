@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -167,7 +168,10 @@ class IconCircleButton extends StatelessWidget {
       onPressed: onPressed,
       tooltip: tooltip,
       iconSize: size,
-      visualDensity: VisualDensity.compact,
+      style: IconButton.styleFrom(
+        minimumSize: const Size(kMinTouchTarget, kMinTouchTarget),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
       icon: Icon(icon),
     );
     if (!showBadge) return button;
@@ -214,19 +218,23 @@ class FavoriteButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = NioPalette(Theme.of(context).brightness);
-    return IconButton(
-      tooltip: favorited ? '取消收藏 $name' : '收藏 $name',
-      onPressed: onPressed,
-      style: IconButton.styleFrom(
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        minimumSize: const Size(36, 36),
-        padding: EdgeInsets.zero,
-        visualDensity: VisualDensity.compact,
-      ),
-      icon: Icon(
-        favorited ? Icons.favorite : Icons.favorite_border,
-        size: 18,
-        color: favorited ? NioColors.logoTeal : palette.muted,
+    return MergeSemantics(
+      child: Semantics(
+        toggled: favorited,
+        child: IconButton(
+          tooltip: favorited ? '取消收藏 $name' : '收藏 $name',
+          onPressed: onPressed,
+          style: IconButton.styleFrom(
+            tapTargetSize: MaterialTapTargetSize.padded,
+            minimumSize: const Size(kMinTouchTarget, kMinTouchTarget),
+            padding: EdgeInsets.zero,
+          ),
+          icon: Icon(
+            favorited ? Icons.favorite : Icons.favorite_border,
+            size: 18,
+            color: favorited ? (palette.dark ? NioColors.logoTeal : palette.tealDark) : palette.muted,
+          ),
+        ),
       ),
     );
   }
@@ -375,27 +383,31 @@ class AlbumRow extends StatelessWidget {
           return Stack(
             clipBehavior: Clip.hardEdge,
             children: [
-              InkWell(
-                onTap: onOpen,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    AspectRatio(
-                      aspectRatio: 1,
-                      child: Artwork(src: album.imageUrl, darkSrc: album.imageUrlDark, radius: 8),
-                    ),
-                    const SizedBox(height: 12),
-                    Padding(
-                      padding: const EdgeInsets.only(right: 48),
-                      child: Text(album.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                    ),
-                    const SizedBox(height: 4),
-                    Padding(
-                      padding: const EdgeInsets.only(right: 48),
-                      child: Text(subtitle, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: palette.muted, fontSize: 13)),
-                    ),
-                  ],
+              ConstrainedBox(
+                // Keep the full 48dp padded FavoriteButton target inside the card bounds.
+                constraints: BoxConstraints(minHeight: coverSide + 12 + 48),
+                child: InkWell(
+                  onTap: onOpen,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      AspectRatio(
+                        aspectRatio: 1,
+                        child: Artwork(src: album.imageUrl, darkSrc: album.imageUrlDark, radius: 8),
+                      ),
+                      const SizedBox(height: 12),
+                      Padding(
+                        padding: const EdgeInsets.only(right: 48),
+                        child: Text(album.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                      ),
+                      const SizedBox(height: 4),
+                      Padding(
+                        padding: const EdgeInsets.only(right: 48),
+                        child: Text(subtitle, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: palette.muted, fontSize: 13)),
+                      ),
+                    ],
+                  ),
                 ),
               ),
               if (heart != null) Positioned(right: 0, top: coverSide + 12, child: heart),
@@ -486,6 +498,8 @@ class _SearchFieldState extends State<SearchField> {
         hintText: widget.hint,
         isDense: true,
         border: InputBorder.none,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+        constraints: const BoxConstraints(minHeight: 48),
         hintStyle: TextStyle(color: palette.muted),
       ),
     );
@@ -520,4 +534,32 @@ int artworkCacheWidth(BuildContext context, double? width) {
   final dpr = MediaQuery.devicePixelRatioOf(context);
   final logical = width ?? MediaQuery.sizeOf(context).width / 2;
   return (logical * dpr).round().clamp(64, 720);
+}
+
+/// Minimum touch target size (44dp) shared by interactive controls.
+const double kMinTouchTarget = 44;
+
+/// List pages keep the same bottom clearance as web:
+/// `calc(max(10rem, mini-player-height) + max(0.75rem, safe-area-inset-bottom) + 0.5rem)`.
+const double kListPageHorizontalPadding = 20;
+const double kListPageTopPadding = 32;
+const double kMiniPlayerReserveHeight = 160;
+const double kMiniPlayerMinBottomGap = 12;
+const double kMiniPlayerListGap = 8;
+
+double miniPlayerBottomOffset(double bottomInset) => math.max(kMiniPlayerMinBottomGap, bottomInset);
+
+double listBottomPadding(double bottomInset, {double miniPlayerHeight = 0}) {
+  return math.max(kMiniPlayerReserveHeight, miniPlayerHeight) +
+      miniPlayerBottomOffset(bottomInset) +
+      kMiniPlayerListGap;
+}
+
+EdgeInsets listPagePadding(BuildContext context, {double miniPlayerHeight = 0}) {
+  return EdgeInsets.fromLTRB(
+    kListPageHorizontalPadding,
+    kListPageTopPadding,
+    kListPageHorizontalPadding,
+    listBottomPadding(MediaQuery.paddingOf(context).bottom, miniPlayerHeight: miniPlayerHeight),
+  );
 }

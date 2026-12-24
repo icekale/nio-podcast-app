@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -60,6 +61,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
   late final Animation<Offset> _coverOffset;
   final _navTick = ValueNotifier(0);
   final _coverTick = ValueNotifier(0);
+  double _miniPlayerHeight = 0;
 
   @override
   void initState() {
@@ -373,6 +375,13 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     );
   }
 
+  void _onMiniPlayerSize(Size size) {
+    if (!mounted) return;
+    final height = size.height;
+    if ((height - _miniPlayerHeight).abs() < 0.5) return;
+    setState(() => _miniPlayerHeight = height);
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = NioPalette(Theme.of(context).brightness);
@@ -396,7 +405,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
             Positioned(
               left: 12,
               right: 12,
-              bottom: 12 + MediaQuery.paddingOf(context).bottom,
+              bottom: miniPlayerBottomOffset(MediaQuery.paddingOf(context).bottom),
               child: ListenableBuilder(
                 listenable: widget.player,
                 builder: (context, _) {
@@ -412,12 +421,15 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
                       );
                     },
                     child: show
-                        ? MiniPlayerBar(
+                        ? _MeasureSize(
                             key: const ValueKey('mini'),
-                            player: widget.player,
-                            onToggle: widget.player.toggle,
-                            onSeek: widget.player.seek,
-                            onOpenQueue: _openQueue,
+                            onChange: _onMiniPlayerSize,
+                            child: MiniPlayerBar(
+                              player: widget.player,
+                              onToggle: widget.player.toggle,
+                              onSeek: widget.player.seek,
+                              onOpenQueue: _openQueue,
+                            ),
                           )
                         : const SizedBox.shrink(key: ValueKey('mini-off')),
                   );
@@ -461,6 +473,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
           child: HomeScreen(
             home: _home!,
             player: widget.player,
+            miniPlayerHeight: _miniPlayerHeight,
             stale: _stale,
             refreshing: _refreshing,
             error: _error,
@@ -541,6 +554,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
         query: _searchQuery,
         favoriteIds: _favoriteIds,
         showGrid: showGrid,
+        miniPlayerHeight: _miniPlayerHeight,
         onBack: _back,
         onQuery: (value) => setState(() => _searchQuery = value),
         onOpenAlbum: (album) => _go(AppScreen.album, album: album),
@@ -552,6 +566,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
         catalog: catalog,
         favoriteIds: _favoriteIds,
         updatedAlbums: selectUpdatedAlbums(catalog.albums, _favoriteIds, _favoritesSeenAt),
+        miniPlayerHeight: _miniPlayerHeight,
         onBack: _back,
         onBrowse: () => _go(AppScreen.albums),
         onOpenAlbum: (album) => _go(AppScreen.album, album: album),
@@ -562,6 +577,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
       catalog: catalog,
       favoriteIds: _favoriteIds,
       showGrid: showGrid,
+      miniPlayerHeight: _miniPlayerHeight,
       onBack: _back,
       onSearch: () => _go(AppScreen.search),
       onOpenAlbum: (album) => _go(AppScreen.album, album: album),
@@ -574,6 +590,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
       api: widget.api,
       album: _album!,
       favorited: _favoriteIds.contains(_album!.id),
+      miniPlayerHeight: _miniPlayerHeight,
       onBack: _back,
       onPlay: (episode, queue) => _play(episode, queue),
       onAddLater: _addLater,
@@ -594,6 +611,7 @@ class HomeScreen extends StatefulWidget {
     super.key,
     required this.home,
     required this.player,
+    this.miniPlayerHeight = 0,
     required this.stale,
     required this.refreshing,
     required this.error,
@@ -608,6 +626,7 @@ class HomeScreen extends StatefulWidget {
 
   final HomeSelection home;
   final RadioPlayer player;
+  final double miniPlayerHeight;
   final bool stale;
   final bool refreshing;
   final Object? error;
@@ -659,7 +678,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     return RefreshIndicator(
-      color: palette.teal,
+      color: palette.tealDark,
       onRefresh: widget.onRetry,
       child: NotificationListener<ScrollNotification>(
       onNotification: _onScroll,
@@ -676,7 +695,15 @@ class _HomeScreenState extends State<HomeScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (_scrolled && widget.player.current != null)
-                    TextButton(onPressed: widget.onResume, child: const Text('▶ 继续播放')),
+                    TextButton(
+                      onPressed: widget.onResume,
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(0, 44),
+                        padding: const EdgeInsets.symmetric(horizontal: 9.6, vertical: 6.4),
+                        textStyle: const TextStyle(fontSize: 12.5, height: 1.2, fontWeight: FontWeight.w600),
+                      ),
+                      child: const Text('▶ 继续播放'),
+                    ),
                   IconCircleButton(
                     icon: Icons.favorite_border,
                     tooltip: '专辑收藏',
@@ -734,7 +761,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(20, 32, 20, 160),
+            padding: listPagePadding(context, miniPlayerHeight: widget.miniPlayerHeight),
             sliver: SliverList(
               delegate: SliverChildListDelegate([
                 SectionHeading(title: widget.home.heading, count: widget.home.episodes.length),
@@ -785,6 +812,7 @@ class AlbumsScreen extends StatelessWidget {
     required this.catalog,
     required this.favoriteIds,
     this.showGrid = true,
+    this.miniPlayerHeight = 0,
     required this.onBack,
     required this.onSearch,
     required this.onOpenAlbum,
@@ -794,6 +822,7 @@ class AlbumsScreen extends StatelessWidget {
   final Catalog catalog;
   final List<int> favoriteIds;
   final bool showGrid;
+  final double miniPlayerHeight;
   final VoidCallback onBack;
   final VoidCallback onSearch;
   final ValueChanged<Album> onOpenAlbum;
@@ -811,7 +840,7 @@ class AlbumsScreen extends StatelessWidget {
         ),
         Expanded(
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 32, 20, 160),
+            padding: listPagePadding(context, miniPlayerHeight: miniPlayerHeight),
             children: [
               SectionHeading(title: '全部专辑', count: catalog.albums.length),
               if (showGrid)
@@ -832,6 +861,7 @@ class SearchView extends StatelessWidget {
     required this.query,
     required this.favoriteIds,
     this.showGrid = true,
+    this.miniPlayerHeight = 0,
     required this.onBack,
     required this.onQuery,
     required this.onOpenAlbum,
@@ -842,6 +872,7 @@ class SearchView extends StatelessWidget {
   final String query;
   final List<int> favoriteIds;
   final bool showGrid;
+  final double miniPlayerHeight;
   final VoidCallback onBack;
   final ValueChanged<String> onQuery;
   final ValueChanged<Album> onOpenAlbum;
@@ -866,7 +897,7 @@ class SearchView extends StatelessWidget {
         ),
         Expanded(
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 32, 20, 160),
+            padding: listPagePadding(context, miniPlayerHeight: miniPlayerHeight),
             children: [
               SectionHeading(title: '全部专辑', count: searching ? filtered.length : catalog.albums.length),
               if (searching) ...[
@@ -887,6 +918,7 @@ class AlbumView extends StatefulWidget {
     super.key,
     required this.api,
     required this.album,
+    this.miniPlayerHeight = 0,
     required this.onBack,
     required this.onPlay,
     required this.onAddLater,
@@ -896,6 +928,7 @@ class AlbumView extends StatefulWidget {
 
   final NioApi api;
   final Album album;
+  final double miniPlayerHeight;
   final bool favorited;
   final VoidCallback onBack;
   final void Function(Episode episode, List<Episode> queue) onPlay;
@@ -968,7 +1001,12 @@ class _AlbumViewState extends State<AlbumView> {
       children: [
         TopBar(
           leading: IconCircleButton(icon: Icons.arrow_back, tooltip: '返回专辑列表', onPressed: widget.onBack),
-          trailing: FavoriteButton(favorited: widget.favorited, name: album.name, onPressed: widget.onToggleFavorite),
+          trailing: SizedBox(
+            width: 44,
+            child: Center(
+              child: FavoriteButton(favorited: widget.favorited, name: album.name, onPressed: widget.onToggleFavorite),
+            ),
+          ),
           title: Column(
             children: [
               Text(album.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
@@ -979,7 +1017,7 @@ class _AlbumViewState extends State<AlbumView> {
         Expanded(
           child: ListView(
             controller: _scroll,
-            padding: const EdgeInsets.fromLTRB(20, 32, 20, 160),
+            padding: listPagePadding(context, miniPlayerHeight: widget.miniPlayerHeight),
             children: [
               Row(
                 children: [
@@ -1042,6 +1080,7 @@ class FavoritesView extends StatelessWidget {
     required this.catalog,
     required this.favoriteIds,
     required this.updatedAlbums,
+    this.miniPlayerHeight = 0,
     required this.onBack,
     required this.onBrowse,
     required this.onOpenAlbum,
@@ -1051,6 +1090,7 @@ class FavoritesView extends StatelessWidget {
   final Catalog catalog;
   final List<int> favoriteIds;
   final List<Album> updatedAlbums;
+  final double miniPlayerHeight;
   final VoidCallback onBack;
   final VoidCallback onBrowse;
   final ValueChanged<Album> onOpenAlbum;
@@ -1069,7 +1109,7 @@ class FavoritesView extends StatelessWidget {
         ),
         Expanded(
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 32, 20, 160),
+            padding: listPagePadding(context, miniPlayerHeight: miniPlayerHeight),
             children: [
               SectionHeading(title: '专辑收藏', count: favorites.length),
               if (updatedAlbums.isNotEmpty)
@@ -1503,5 +1543,36 @@ class _QueueSheetState extends State<QueueSheet> {
         ),
       ),
     );
+  }
+}
+
+/// Reports its child's laid-out size so list pages can reserve the real mini player height.
+class _MeasureSize extends SingleChildRenderObjectWidget {
+  const _MeasureSize({super.key, required this.onChange, required super.child});
+
+  final ValueChanged<Size> onChange;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderMeasureSize(onChange);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderMeasureSize renderObject) {
+    renderObject.onChange = onChange;
+  }
+}
+
+class _RenderMeasureSize extends RenderProxyBox {
+  _RenderMeasureSize(this.onChange);
+
+  ValueChanged<Size> onChange;
+  Size? _lastSize;
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    final measured = size;
+    if (measured == _lastSize) return;
+    _lastSize = measured;
+    WidgetsBinding.instance.addPostFrameCallback((_) => onChange(measured));
   }
 }

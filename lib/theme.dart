@@ -26,6 +26,9 @@ class NioColors {
 
   static const logoTeal = Color(0xFF00BEBE);
   static const accentInk = Color(0xFF08162E);
+  static const lightShadow = Color(0xFF091C2F);
+  static const darkShadow = Color(0xFF000000);
+  static const scrim = Color(0x61061220);
 }
 
 class NioPalette {
@@ -42,6 +45,8 @@ class NioPalette {
   Color get mutedStrong => dark ? NioColors.darkMutedStrong : NioColors.lightMutedStrong;
   Color get line => dark ? NioColors.darkLine : NioColors.lightLine;
   Color get danger => dark ? const Color(0xFFFF9292) : const Color(0xFFB53939);
+  Color get shadow => dark ? NioColors.darkShadow : NioColors.lightShadow;
+  Color get inversePrimary => dark ? NioColors.lightTealDark : NioColors.darkTeal;
 }
 
 ThemeData nioTheme(Brightness brightness) {
@@ -59,13 +64,54 @@ ThemeData nioTheme(Brightness brightness) {
     colorScheme: ColorScheme(
       brightness: brightness,
       primary: palette.teal,
-      onPrimary: palette.dark ? NioColors.accentInk : Colors.white,
+      onPrimary: NioColors.accentInk,
+      primaryContainer: palette.aqua,
+      onPrimaryContainer: palette.ink,
       secondary: palette.aqua,
       onSecondary: palette.ink,
-      surface: palette.surface,
-      onSurface: palette.ink,
+      secondaryContainer: palette.aqua,
+      onSecondaryContainer: palette.ink,
+      tertiary: palette.tealDark,
+      onTertiary: palette.surface,
+      tertiaryContainer: palette.aqua,
+      onTertiaryContainer: palette.ink,
       error: palette.danger,
       onError: palette.surface,
+      errorContainer: palette.danger.withValues(alpha: 0.12),
+      onErrorContainer: palette.danger,
+      surface: palette.surface,
+      onSurface: palette.ink,
+      surfaceDim: palette.dark ? palette.surface : palette.surfaceSoft,
+      surfaceBright: palette.dark ? palette.surfaceSoft : palette.surface,
+      surfaceContainerLowest: palette.surface,
+      surfaceContainerLow: palette.surface,
+      surfaceContainer: palette.surface,
+      surfaceContainerHigh: palette.surfaceSoft,
+      surfaceContainerHighest: palette.surfaceSoft,
+      onSurfaceVariant: palette.mutedStrong,
+      outline: palette.line,
+      outlineVariant: palette.line,
+      shadow: palette.shadow,
+      scrim: NioColors.scrim,
+      inverseSurface: palette.ink,
+      onInverseSurface: palette.surface,
+      inversePrimary: palette.inversePrimary,
+      surfaceTint: palette.surface,
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(
+        foregroundColor: palette.tealDark,
+        disabledForegroundColor: palette.ink.withValues(alpha: 0.38),
+        minimumSize: const Size(0, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+      ),
+    ),
+    iconButtonTheme: IconButtonThemeData(
+      style: IconButton.styleFrom(
+        foregroundColor: palette.ink,
+        disabledForegroundColor: palette.ink.withValues(alpha: 0.38),
+      ),
     ),
     pageTransitionsTheme: PageTransitionsTheme(
       builders: {
