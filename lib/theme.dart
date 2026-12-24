@@ -49,6 +49,145 @@ class NioPalette {
   Color get inversePrimary => dark ? NioColors.lightTealDark : NioColors.darkTeal;
 }
 
+/// Collapses custom animation durations when the platform "remove animations"
+/// setting is enabled.
+Duration nioMotion(BuildContext context, Duration base) =>
+    MediaQuery.disableAnimationsOf(context) ? Duration.zero : base;
+
+/// Page transition builder that renders routes instantly.
+class NoAnimationPageTransitionsBuilder extends PageTransitionsBuilder {
+  const NoAnimationPageTransitionsBuilder();
+
+  @override
+  Duration get transitionDuration => Duration.zero;
+
+  @override
+  Duration get reverseTransitionDuration => Duration.zero;
+
+  @override
+  DelegatedTransitionBuilder? get delegatedTransition => null;
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    return child;
+  }
+}
+
+/// Page transition builder that renders the destination immediately when
+/// animations are disabled, and otherwise keeps the existing Cupertino motion.
+class NioPageTransitionsBuilder extends PageTransitionsBuilder {
+  const NioPageTransitionsBuilder();
+
+  @override
+  Duration get transitionDuration => const CupertinoPageTransitionsBuilder().transitionDuration;
+
+  @override
+  Duration get reverseTransitionDuration => const CupertinoPageTransitionsBuilder().reverseTransitionDuration;
+
+  @override
+  DelegatedTransitionBuilder? get delegatedTransition {
+    final cupertino = const CupertinoPageTransitionsBuilder().delegatedTransition;
+    if (cupertino == null) return null;
+    return (context, animation, secondaryAnimation, allowSnapshotting, child) {
+      if (MediaQuery.disableAnimationsOf(context)) return child;
+      return cupertino(context, animation, secondaryAnimation, allowSnapshotting, child);
+    };
+  }
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+    return const CupertinoPageTransitionsBuilder().buildTransitions(
+      route,
+      context,
+      animation,
+      secondaryAnimation,
+      child,
+    );
+  }
+}
+
+/// Applies zero-duration page transitions when animations are disabled.
+/// MaterialApp.builder wraps the Navigator, so routes pick up the zero
+/// transition durations when they are pushed and popped.
+Widget nioReducedMotionBuilder(BuildContext context, Widget? child) {
+  if (child == null || !MediaQuery.disableAnimationsOf(context)) return child ?? const SizedBox.shrink();
+  return Theme(
+    data: Theme.of(context).copyWith(
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: NoAnimationPageTransitionsBuilder(),
+          TargetPlatform.iOS: NoAnimationPageTransitionsBuilder(),
+        },
+      ),
+    ),
+    child: child,
+  );
+}
+
+/// Thumb matching the web player: a surface-filled circle with a teal ring.
+class NioSliderThumbShape extends SliderComponentShape {
+  const NioSliderThumbShape({
+    required this.enabledFill,
+    required this.enabledStroke,
+    required this.disabledFill,
+    required this.disabledStroke,
+    this.radius = 8,
+    this.strokeWidth = 4.5,
+  });
+
+  final Color enabledFill;
+  final Color enabledStroke;
+  final Color disabledFill;
+  final Color disabledStroke;
+  final double radius;
+  final double strokeWidth;
+
+  @override
+  Size getPreferredSize(bool isEnabled, bool isDiscrete) => Size.fromRadius(radius);
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset center, {
+    required Animation<double> activationAnimation,
+    required Animation<double> enableAnimation,
+    required bool isDiscrete,
+    required TextPainter labelPainter,
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required TextDirection textDirection,
+    required double value,
+    required double textScaleFactor,
+    required Size sizeWithOverflow,
+  }) {
+    final canvas = context.canvas;
+    final fill = ColorTween(begin: disabledFill, end: enabledFill).evaluate(enableAnimation)!;
+    final stroke = ColorTween(begin: disabledStroke, end: enabledStroke).evaluate(enableAnimation)!;
+    canvas.drawCircle(center, radius, Paint()..color = fill);
+    canvas.drawCircle(
+      center,
+      radius - strokeWidth / 2,
+      Paint()
+        ..color = stroke
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = strokeWidth,
+    );
+  }
+}
+
 ThemeData nioTheme(Brightness brightness) {
   final palette = NioPalette(brightness);
   final overlay = SystemUiOverlayStyle(
@@ -113,10 +252,10 @@ ThemeData nioTheme(Brightness brightness) {
         disabledForegroundColor: palette.ink.withValues(alpha: 0.38),
       ),
     ),
-    pageTransitionsTheme: PageTransitionsTheme(
+    pageTransitionsTheme: const PageTransitionsTheme(
       builders: {
-        TargetPlatform.android: CupertinoPageTransitionsBuilder(),
-        TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+        TargetPlatform.android: NioPageTransitionsBuilder(),
+        TargetPlatform.iOS: NioPageTransitionsBuilder(),
       },
     ),
     appBarTheme: AppBarTheme(

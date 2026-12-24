@@ -1,6 +1,7 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 
 import 'api.dart';
@@ -9,6 +10,19 @@ import 'launch_splash.dart';
 import 'player.dart';
 import 'screens.dart';
 import 'theme.dart';
+
+const Locale nioLocale = Locale('zh', 'CN');
+const List<Locale> nioSupportedLocales = <Locale>[nioLocale];
+// Flutter 3.50 deprecates these in favour of package:material_ui / cupertino_ui;
+// the rest of the app is still on package:flutter/material, so keep the SDK
+// delegates here and migrate together later.
+const List<LocalizationsDelegate<dynamic>> nioLocalizationsDelegates = <LocalizationsDelegate<dynamic>>[
+  // ignore: deprecated_member_use
+  GlobalMaterialLocalizations.delegate,
+  GlobalWidgetsLocalizations.delegate,
+  // ignore: deprecated_member_use
+  GlobalCupertinoLocalizations.delegate,
+];
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -71,16 +85,22 @@ class _BootAppState extends State<BootApp> {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'NIO Radio',
+      locale: nioLocale,
+      supportedLocales: nioSupportedLocales,
+      localizationsDelegates: nioLocalizationsDelegates,
       theme: _bootTheme(Brightness.light),
       darkTheme: _bootTheme(Brightness.dark),
       // Avoid a default Material white flash under the route.
       color: splashBackgroundFor(platformSplashBrightness()),
       builder: (context, child) {
         final brightness = Theme.of(context).brightness;
-        return ColoredBox(
-          color: splashBackgroundFor(brightness),
-          child: child ??
-              LaunchSplashRaw(logoImage: widget.splashLogo),
+        return nioReducedMotionBuilder(
+          context,
+          ColoredBox(
+            color: splashBackgroundFor(brightness),
+            child: child ??
+                LaunchSplashRaw(logoImage: widget.splashLogo),
+          ),
         );
       },
       home: _ready
@@ -100,8 +120,12 @@ class NioRadioApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'NIO Radio',
+      locale: nioLocale,
+      supportedLocales: nioSupportedLocales,
+      localizationsDelegates: nioLocalizationsDelegates,
       theme: nioTheme(Brightness.light),
       darkTheme: nioTheme(Brightness.dark),
+      builder: nioReducedMotionBuilder,
       home: RadioApp(api: api, player: player),
     );
   }

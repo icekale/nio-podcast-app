@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -91,6 +92,21 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     widget.player.removeListener(_persistPlayback);
     _lifecycle?.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncMotionDurations();
+  }
+
+  void _syncMotionDurations() {
+    final forward = nioMotion(context, const Duration(milliseconds: 300));
+    final reverse = nioMotion(context, const Duration(milliseconds: 260));
+    _pageSlide.duration = forward;
+    _pageSlide.reverseDuration = reverse;
+    _coverSlide.duration = forward;
+    _coverSlide.reverseDuration = reverse;
   }
 
   Future<void> _restore() async {
@@ -349,6 +365,8 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
+      barrierColor: NioColors.scrim,
+      barrierLabel: '关闭播放列表',
       builder: (context) {
         return ListenableBuilder(
           listenable: widget.player,
@@ -385,6 +403,10 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final palette = NioPalette(Theme.of(context).brightness);
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final hideMiniPlayer = _screen == AppScreen.search && keyboardOpen;
+    final miniMotion = nioMotion(context, const Duration(milliseconds: 220));
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -409,14 +431,17 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
               child: ListenableBuilder(
                 listenable: widget.player,
                 builder: (context, _) {
-                  final show = !_loading && widget.player.current != null;
+                  final show = !_loading && widget.player.current != null && !hideMiniPlayer;
                   return AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 220),
+                    duration: miniMotion,
                     switchInCurve: Curves.easeOutCubic,
                     switchOutCurve: Curves.easeInCubic,
                     transitionBuilder: (child, animation) {
                       return SlideTransition(
-                        position: Tween<Offset>(begin: const Offset(0, 0.35), end: Offset.zero).animate(animation),
+                        position: Tween<Offset>(
+                          begin: reduceMotion ? Offset.zero : const Offset(0, 0.35),
+                          end: Offset.zero,
+                        ).animate(animation),
                         child: FadeTransition(opacity: animation, child: child),
                       );
                     },
@@ -465,6 +490,9 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     }
     final catalog = _catalog!;
     final palette = NioPalette(Theme.of(context).brightness);
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final pagePosition = reduceMotion ? const AlwaysStoppedAnimation<Offset>(Offset.zero) : _pageOffset;
+    final coverPosition = reduceMotion ? const AlwaysStoppedAnimation<Offset>(Offset.zero) : _coverOffset;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -500,7 +528,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
         RepaintBoundary(
           child: ClipRect(
             child: SlideTransition(
-              position: _pageOffset,
+              position: pagePosition,
               child: ValueListenableBuilder<int>(
                 valueListenable: _navTick,
                 builder: (context, _, _) {
@@ -521,7 +549,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
         RepaintBoundary(
           child: ClipRect(
             child: SlideTransition(
-              position: _coverOffset,
+              position: coverPosition,
               child: ValueListenableBuilder<int>(
                 valueListenable: _coverTick,
                 builder: (context, _, _) {
@@ -555,6 +583,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
         favoriteIds: _favoriteIds,
         showGrid: showGrid,
         miniPlayerHeight: _miniPlayerHeight,
+        miniPlayerVisible: !(_screen == AppScreen.search && MediaQuery.viewInsetsOf(context).bottom > 0),
         onBack: _back,
         onQuery: (value) => setState(() => _searchQuery = value),
         onOpenAlbum: (album) => _go(AppScreen.album, album: album),
@@ -670,6 +699,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final rec = widget.home.episodes.isEmpty ? null : widget.home.episodes.first;
     final playingRec = rec != null && widget.player.current?.id == rec.id;
     final episodes = widget.home.episodes.take(_visible).toList();
+    final showContinue = MediaQuery.sizeOf(context).width >= 360;
     String playLabel = '全部播放';
     var playIcon = Icons.play_arrow;
     if (playingRec) {
@@ -690,11 +720,17 @@ class _HomeScreenState extends State<HomeScreen> {
               background: _scrolled ? palette.surface : palette.aqua,
               scrolled: _scrolled,
               leading: IconCircleButton(icon: Icons.menu, tooltip: '全部专辑', onPressed: widget.onOpenAlbums),
-              title: Text('NIO Radio', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: palette.ink)),
+              title: Text(
+                'NIO Radio',
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: palette.ink),
+              ),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (_scrolled && widget.player.current != null)
+                  if (_scrolled && widget.player.current != null && showContinue)
                     TextButton(
                       onPressed: widget.onResume,
                       style: TextButton.styleFrom(
@@ -835,7 +871,7 @@ class AlbumsScreen extends StatelessWidget {
       children: [
         TopBar(
           leading: IconCircleButton(icon: Icons.arrow_back, tooltip: '返回主页', onPressed: onBack),
-          title: const Text('全部专辑', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+          title: const Text('全部专辑', maxLines: 1, softWrap: false, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
           trailing: IconCircleButton(icon: Icons.search, tooltip: '搜索', onPressed: onSearch),
         ),
         Expanded(
@@ -862,6 +898,7 @@ class SearchView extends StatelessWidget {
     required this.favoriteIds,
     this.showGrid = true,
     this.miniPlayerHeight = 0,
+    this.miniPlayerVisible = true,
     required this.onBack,
     required this.onQuery,
     required this.onOpenAlbum,
@@ -873,6 +910,7 @@ class SearchView extends StatelessWidget {
   final List<int> favoriteIds;
   final bool showGrid;
   final double miniPlayerHeight;
+  final bool miniPlayerVisible;
   final VoidCallback onBack;
   final ValueChanged<String> onQuery;
   final ValueChanged<Album> onOpenAlbum;
@@ -893,11 +931,11 @@ class SearchView extends StatelessWidget {
           title: SearchField(value: query, onChanged: onQuery),
           trailing: query.isEmpty
               ? const SizedBox(width: 44)
-              : IconCircleButton(icon: Icons.close, tooltip: '清空搜索', onPressed: () => onQuery('')),
+              : IconCircleButton(icon: Icons.close, tooltip: '清空搜索', size: 20, onPressed: () => onQuery('')),
         ),
         Expanded(
           child: ListView(
-            padding: listPagePadding(context, miniPlayerHeight: miniPlayerHeight),
+            padding: listPagePadding(context, miniPlayerHeight: miniPlayerHeight, miniPlayerVisible: miniPlayerVisible),
             children: [
               SectionHeading(title: '全部专辑', count: searching ? filtered.length : catalog.albums.length),
               if (searching) ...[
@@ -997,6 +1035,8 @@ class _AlbumViewState extends State<AlbumView> {
   Widget build(BuildContext context) {
     final palette = NioPalette(Theme.of(context).brightness);
     final album = widget.album;
+    // Hide the episode count once effective 14px text grows past ~1.3x.
+    final showCount = MediaQuery.textScalerOf(context).scale(14) <= 18.2 + 0.01;
     return Column(
       children: [
         TopBar(
@@ -1008,9 +1048,11 @@ class _AlbumViewState extends State<AlbumView> {
             ),
           ),
           title: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Text(album.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-              Text('${album.episodeCount} 集', style: TextStyle(color: palette.muted, fontSize: 12)),
+              Text(album.name, maxLines: 1, softWrap: false, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+              if (showCount)
+                Text('${album.episodeCount} 集', maxLines: 1, softWrap: false, overflow: TextOverflow.ellipsis, style: TextStyle(color: palette.muted, fontSize: 12)),
             ],
           ),
         ),
@@ -1105,7 +1147,7 @@ class FavoritesView extends StatelessWidget {
       children: [
         TopBar(
           leading: IconCircleButton(icon: Icons.arrow_back, tooltip: '返回主页', onPressed: onBack),
-          title: const Text('专辑收藏', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+          title: const Text('专辑收藏', maxLines: 1, softWrap: false, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
         ),
         Expanded(
           child: ListView(
@@ -1217,7 +1259,7 @@ class _CategoryAlbumSectionsState extends State<CategoryAlbumSections> {
             Text('$count', style: TextStyle(color: palette.muted, fontSize: 13)),
             AnimatedRotation(
               turns: expanded ? 0.25 : 0,
-              duration: const Duration(milliseconds: 160),
+              duration: nioMotion(context, const Duration(milliseconds: 160)),
               child: Icon(Icons.chevron_right, color: palette.muted),
             ),
           ],
@@ -1309,15 +1351,23 @@ class MiniPlayerBar extends StatelessWidget {
             const SizedBox(height: 8),
             Row(
               children: [
-                Text(formatClock(position), style: TextStyle(color: palette.muted, fontSize: 11)),
+                _timeLabel(palette, formatClock(position), alignEnd: true),
                 Expanded(
                   child: SliderTheme(
                     data: SliderTheme.of(context).copyWith(
                       trackHeight: 4,
-                      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+                      thumbShape: NioSliderThumbShape(
+                        enabledFill: palette.surface,
+                        enabledStroke: palette.teal,
+                        disabledFill: palette.line,
+                        disabledStroke: palette.muted,
+                      ),
                       overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                      overlayColor: palette.teal.withValues(alpha: 0.30),
                       activeTrackColor: palette.teal,
                       inactiveTrackColor: palette.line,
+                      disabledActiveTrackColor: palette.muted,
+                      disabledInactiveTrackColor: palette.line,
                       thumbColor: palette.surface,
                     ),
                     child: Slider(
@@ -1328,7 +1378,7 @@ class MiniPlayerBar extends StatelessWidget {
                     ),
                   ),
                 ),
-                Text(formatClock(maxSeconds), style: TextStyle(color: palette.muted, fontSize: 11)),
+                _timeLabel(palette, formatClock(maxSeconds), alignEnd: false),
               ],
             ),
             if (player.error != null)
@@ -1338,6 +1388,23 @@ class MiniPlayerBar extends StatelessWidget {
                 ],
               ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _timeLabel(NioPalette palette, String text, {required bool alignEnd}) {
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minWidth: 40),
+      child: Text(
+        text,
+        maxLines: 1,
+        softWrap: false,
+        textAlign: alignEnd ? TextAlign.end : TextAlign.start,
+        style: TextStyle(
+          color: palette.muted,
+          fontSize: 11,
+          fontFeatures: const [FontFeature.tabularFigures()],
         ),
       ),
     );
@@ -1404,6 +1471,7 @@ class _QueueSheetState extends State<QueueSheet> {
     final tab = _tab;
     final sleepLabel = _sleepLabel;
     final palette = NioPalette(Theme.of(context).brightness);
+    final media = MediaQuery.of(context);
     final items = tab == 'history'
         ? player.history
         : tab == 'later'
@@ -1414,21 +1482,51 @@ class _QueueSheetState extends State<QueueSheet> {
         : tab == 'history'
             ? '还没有听过的节目'
             : '稍后播放是空的';
+    final maxHeight = math.min(media.size.height * 0.78, 720.0);
+    final bottomInset = math.max(16.0, media.padding.bottom);
     return Align(
       alignment: Alignment.bottomCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 430, maxHeight: 640),
-        child: Material(
+      heightFactor: 1.0,
+      child: Container(
+        key: const Key('queue-sheet'),
+        constraints: BoxConstraints(maxWidth: 430, maxHeight: maxHeight),
+        decoration: BoxDecoration(
           color: palette.surface,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+          boxShadow: [
+            BoxShadow(
+              color: palette.dark ? const Color(0x66000000) : const Color(0x24091C2F),
+              offset: const Offset(0, -10),
+              blurRadius: 40,
+            ),
+          ],
+        ),
+        child: Material(
+          color: Colors.transparent,
+          elevation: 0,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+          clipBehavior: Clip.antiAlias,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+            key: const Key('queue-sheet-padding'),
+            padding: EdgeInsets.fromLTRB(20, 12, 20, bottomInset),
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Container(width: 36, height: 4, decoration: BoxDecoration(color: palette.line, borderRadius: BorderRadius.circular(99))),
+                Semantics(
+                  label: '向下拖动关闭播放列表',
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 16),
+                    child: Container(
+                      key: const Key('queue-sheet-handle'),
+                      width: 56,
+                      height: 4.8,
+                      decoration: BoxDecoration(color: palette.line, borderRadius: BorderRadius.circular(999)),
+                    ),
+                  ),
+                ),
                 Row(
                   children: [
-                    const Expanded(child: Text('播放列表', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600))),
+                    const Expanded(child: Text('播放列表', style: TextStyle(fontSize: 24.8, fontWeight: FontWeight(650)))),
                     PopupMenuButton<String>(
                       tooltip: '睡眠定时',
                       icon: Icon(Icons.timer_outlined, color: sleepLabel != null ? palette.tealDark : palette.ink),
@@ -1460,66 +1558,55 @@ class _QueueSheetState extends State<QueueSheet> {
                     IconButton(tooltip: '收起播放列表', onPressed: widget.onClose, icon: const Icon(Icons.close)),
                   ],
                 ),
-                Row(
-                  children: [
-                    _tabButton(context, 'queue', '播放列表', player.queue.length),
-                    _tabButton(context, 'history', '最近听过', player.history.length),
-                    _tabButton(context, 'later', '稍后播放', later.length),
-                  ],
+                Container(
+                  key: const Key('queue-tabs'),
+                  decoration: BoxDecoration(border: Border(bottom: BorderSide(color: palette.line))),
+                  child: Row(
+                    children: [
+                      _tabButton(context, 'queue', '播放列表', player.queue.length),
+                      _tabButton(context, 'history', '最近听过', player.history.length),
+                      _tabButton(context, 'later', '稍后播放', later.length),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 8),
-                Expanded(
-                  child: items.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.music_note_outlined, size: 28, color: palette.muted),
-                              const SizedBox(height: 8),
-                              Text(empty),
-                              Text('选择一个节目后，它会出现在这里', style: TextStyle(color: palette.muted)),
-                            ],
+                if (items.isEmpty)
+                  Flexible(
+                    fit: FlexFit.loose,
+                    child: SingleChildScrollView(
+                      primary: false,
+                      child: IntrinsicHeight(
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 40),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.music_note_outlined, size: 28, color: palette.muted),
+                                const SizedBox(height: 8),
+                                Text(empty, textAlign: TextAlign.center),
+                                Text('选择一个节目后，它会出现在这里', textAlign: TextAlign.center, style: TextStyle(color: palette.muted)),
+                              ],
+                            ),
                           ),
-                        )
-                      : ListView.builder(
-                          itemCount: items.length,
-                          itemBuilder: (context, index) {
-                            final episode = items[index];
-                            final active = tab == 'queue' && player.current?.id == episode.id;
-                            return ListTile(
-                              contentPadding: EdgeInsets.zero,
-                              leading: Artwork(src: episode.albumPic, darkSrc: episode.albumPicDark, width: 48, height: 48),
-                              title: Text(episode.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                              subtitle: Text('${episode.albumName.isEmpty ? 'NIO Radio' : episode.albumName} · ${formatDuration(episode.durationMs)}'),
-                              trailing: active
-                                  ? Icon(Icons.music_note, color: palette.tealDark)
-                                  : tab == 'queue'
-                                      ? PopupMenuButton<String>(
-                                          tooltip: '管理 ${episode.title}',
-                                          onSelected: (value) {
-                                            if (value == 'next') widget.onPlayNext(episode);
-                                            if (value == 'remove') widget.onRemove(episode.id);
-                                          },
-                                          itemBuilder: (context) => const [
-                                            PopupMenuItem(value: 'next', child: Text('下一首播放')),
-                                            PopupMenuItem(value: 'remove', child: Text('移出列表')),
-                                          ],
-                                        )
-                                      : tab == 'later'
-                                          ? IconButton(
-                                              tooltip: '移出稍后播放',
-                                              onPressed: () {
-                                                setState(() => _later.removeWhere((item) => item.id == episode.id));
-                                                widget.onRemoveLater(episode.id);
-                                              },
-                                              icon: const Icon(Icons.delete_outline),
-                                            )
-                                          : null,
-                              onTap: () => tab == 'later' ? widget.onPlayLater(episode) : widget.onPlay(episode),
-                            );
-                          },
                         ),
-                ),
+                      ),
+                    ),
+                  )
+                else
+                  Flexible(
+                    fit: FlexFit.loose,
+                    child: ListView.builder(
+                      padding: EdgeInsets.zero,
+                      shrinkWrap: true,
+                      itemCount: items.length,
+                      itemBuilder: (context, index) {
+                        final episode = items[index];
+                        final active = tab == 'queue' && player.current?.id == episode.id;
+                        return _queueRow(context, episode, active: active, tab: tab);
+                      },
+                    ),
+                  ),
               ],
             ),
           ),
@@ -1528,18 +1615,123 @@ class _QueueSheetState extends State<QueueSheet> {
     );
   }
 
+  Widget _queueRow(BuildContext context, Episode episode, {required bool active, required String tab}) {
+    final palette = NioPalette(Theme.of(context).brightness);
+    final Widget? trailing = active
+        ? Icon(Icons.music_note, size: 18, color: palette.tealDark)
+        : tab == 'queue'
+            ? PopupMenuButton<String>(
+                tooltip: '管理 ${episode.title}',
+                icon: Icon(Icons.more_horiz, size: 20, color: palette.ink),
+                onSelected: (value) {
+                  if (value == 'next') widget.onPlayNext(episode);
+                  if (value == 'remove') widget.onRemove(episode.id);
+                },
+                itemBuilder: (context) => const [
+                  PopupMenuItem(value: 'next', child: Text('下一首播放')),
+                  PopupMenuItem(value: 'remove', child: Text('移出列表')),
+                ],
+              )
+            : tab == 'later'
+                ? IconButton(
+                    tooltip: '移出稍后播放',
+                    onPressed: () {
+                      setState(() => _later.removeWhere((item) => item.id == episode.id));
+                      widget.onRemoveLater(episode.id);
+                    },
+                    icon: Icon(Icons.delete_outline, size: 20, color: palette.ink),
+                  )
+                : null;
+    return Container(
+      constraints: const BoxConstraints(minHeight: 92),
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: palette.line))),
+      child: Row(
+        children: [
+          Expanded(
+            child: InkWell(
+              onTap: () => tab == 'later' ? widget.onPlayLater(episode) : widget.onPlay(episode),
+              child: Row(
+                children: [
+                  Artwork(src: episode.albumPic, darkSrc: episode.albumPicDark, width: 68, height: 68),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          episode.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15.2,
+                            height: 1.35,
+                            color: active ? palette.tealDark : palette.ink,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          '${episode.albumName.isEmpty ? 'NIO Radio' : episode.albumName} · ${formatDuration(episode.durationMs)}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: palette.muted, fontSize: 12.5, height: 1.25),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          ?trailing,
+        ],
+      ),
+    );
+  }
+
   Widget _tabButton(BuildContext context, String id, String label, int count) {
     final palette = NioPalette(Theme.of(context).brightness);
     final selected = _tab == id;
+    final color = selected ? palette.ink : palette.muted;
+    final weight = selected ? const FontWeight(650) : FontWeight.w500;
     return Expanded(
-      child: TextButton(
-        onPressed: () {
+      child: InkWell(
+        key: Key('queue-tab-$id'),
+        onTap: () {
           setState(() => _tab = id);
           widget.onTab(id);
         },
-        child: Text(
-          '$label $count',
-          style: TextStyle(color: selected ? palette.ink : palette.muted, fontWeight: selected ? FontWeight.w700 : FontWeight.w500),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: color, fontSize: 14.7, fontWeight: weight),
+                    ),
+                  ),
+                  const SizedBox(width: 3),
+                  Text('$count', maxLines: 1, style: TextStyle(color: color, fontSize: 12, fontWeight: weight)),
+                ],
+              ),
+              if (selected)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: Container(height: 2.88, color: palette.teal),
+                ),
+            ],
+          ),
         ),
       ),
     );
