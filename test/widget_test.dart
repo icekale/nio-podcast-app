@@ -247,7 +247,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byIcon(Icons.music_note), findsOneWidget);
 
-    await tester.tap(find.text('最近听过 1'));
+    await tester.tap(find.byKey(const Key('queue-tab-history')));
     await tester.pump();
     expect(find.byIcon(Icons.music_note), findsNothing);
     expect(find.text('播放列表是空的'), findsNothing);

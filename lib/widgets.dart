@@ -125,21 +125,35 @@ class TopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = NioPalette(Theme.of(context).brightness);
+    final top = MediaQuery.paddingOf(context).top;
     return Container(
-      constraints: BoxConstraints(minHeight: 56 + MediaQuery.paddingOf(context).top),
-      padding: EdgeInsets.fromLTRB(16, MediaQuery.paddingOf(context).top, 16, 0),
+      constraints: BoxConstraints(minHeight: 56 + top),
+      padding: EdgeInsets.fromLTRB(16, top, 16, 0),
       decoration: BoxDecoration(
         color: background ?? palette.surface,
         border: Border(bottom: BorderSide(color: scrolled ? palette.line : palette.line.withValues(alpha: 0.72))),
       ),
-      child: SizedBox(
-        height: 56,
-        child: Row(
-          children: [
-            SizedBox(width: 44, child: leading),
-            Expanded(child: Center(child: title)),
-            trailing ?? const SizedBox(width: 44),
-          ],
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 56),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Row(
+            children: [
+              SizedBox(width: 44, child: Center(child: leading)),
+              Flexible(
+                fit: FlexFit.tight,
+                child: Center(
+                  child: DefaultTextStyle.merge(
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                    child: title,
+                  ),
+                ),
+              ),
+              trailing ?? const SizedBox(width: 44),
+            ],
+          ),
         ),
       ),
     );
@@ -491,16 +505,32 @@ class _SearchFieldState extends State<SearchField> {
   @override
   Widget build(BuildContext context) {
     final palette = NioPalette(Theme.of(context).brightness);
-    return TextField(
-      controller: _controller,
-      onChanged: widget.onChanged,
-      decoration: InputDecoration(
-        hintText: widget.hint,
-        isDense: true,
-        border: InputBorder.none,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
-        constraints: const BoxConstraints(minHeight: 48),
-        hintStyle: TextStyle(color: palette.muted),
+    return Container(
+      constraints: const BoxConstraints(minHeight: kMinTouchTarget),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: palette.surfaceSoft,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.search, size: 18, color: palette.mutedStrong),
+          const SizedBox(width: 8),
+          Expanded(
+            child: TextField(
+              controller: _controller,
+              onChanged: widget.onChanged,
+              decoration: InputDecoration(
+                hintText: widget.hint,
+                isDense: true,
+                border: InputBorder.none,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 0, vertical: 12),
+                constraints: const BoxConstraints(minHeight: 48),
+                hintStyle: TextStyle(color: palette.muted),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -549,17 +579,22 @@ const double kMiniPlayerListGap = 8;
 
 double miniPlayerBottomOffset(double bottomInset) => math.max(kMiniPlayerMinBottomGap, bottomInset);
 
-double listBottomPadding(double bottomInset, {double miniPlayerHeight = 0}) {
+double listBottomPadding(double bottomInset, {double miniPlayerHeight = 0, bool miniPlayerVisible = true}) {
+  if (!miniPlayerVisible) return kListPageTopPadding + bottomInset;
   return math.max(kMiniPlayerReserveHeight, miniPlayerHeight) +
       miniPlayerBottomOffset(bottomInset) +
       kMiniPlayerListGap;
 }
 
-EdgeInsets listPagePadding(BuildContext context, {double miniPlayerHeight = 0}) {
+EdgeInsets listPagePadding(BuildContext context, {double miniPlayerHeight = 0, bool miniPlayerVisible = true}) {
   return EdgeInsets.fromLTRB(
     kListPageHorizontalPadding,
     kListPageTopPadding,
     kListPageHorizontalPadding,
-    listBottomPadding(MediaQuery.paddingOf(context).bottom, miniPlayerHeight: miniPlayerHeight),
+    listBottomPadding(
+      MediaQuery.paddingOf(context).bottom,
+      miniPlayerHeight: miniPlayerHeight,
+      miniPlayerVisible: miniPlayerVisible,
+    ),
   );
 }
