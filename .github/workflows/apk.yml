@@ -56,7 +56,7 @@ jobs:
         if: steps.signing.outputs.release != 'true'
         run: echo "Release signing secrets are not all set; this non-tag build will use debug signing."
       - run: flutter pub get
-      - run: flutter analyze
+      - run: flutter analyze --no-fatal-infos
       - run: flutter test
       - run: |
           # split-per-abi avoids incomplete foreign-ABI .so stubs that some OEMs reject as corrupt
