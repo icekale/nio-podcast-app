@@ -4,6 +4,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'theme.dart';
+
 const String kSplashLogoAsset = 'assets/logo.png';
 const double kSplashLogoSize = 168;
 
@@ -59,18 +61,45 @@ Future<void> precacheSplashLogoAsset() async {
   await done.future;
 }
 
+/// How long the splash stays quiet before showing a loading indicator.
+const Duration splashProgressDelay = Duration(milliseconds: 400);
+
 /// Matches native launch/splash_background colors and the in-app loading mark.
-class LaunchSplash extends StatelessWidget {
+/// After [splashProgressDelay] a lightweight progress line and the semantic
+/// label 正在加载 signal that the catalog request is still running.
+class LaunchSplash extends StatefulWidget {
   const LaunchSplash({super.key, this.logoImage});
 
   final ui.Image? logoImage;
 
   @override
+  State<LaunchSplash> createState() => _LaunchSplashState();
+}
+
+class _LaunchSplashState extends State<LaunchSplash> {
+  Timer? _progressTimer;
+  var _showProgress = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _progressTimer = Timer(splashProgressDelay, () {
+      if (mounted) setState(() => _showProgress = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _progressTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final brightness = Theme.of(context).brightness;
     return LaunchSplashSurface(
-      brightness: brightness,
-      logoImage: logoImage,
+      brightness: Theme.of(context).brightness,
+      logoImage: widget.logoImage,
+      showProgress: _showProgress,
     );
   }
 }
@@ -95,10 +124,12 @@ class LaunchSplashSurface extends StatelessWidget {
     super.key,
     required this.brightness,
     this.logoImage,
+    this.showProgress = false,
   });
 
   final Brightness brightness;
   final ui.Image? logoImage;
+  final bool showProgress;
 
   @override
   Widget build(BuildContext context) {
@@ -128,7 +159,30 @@ class LaunchSplashSurface extends StatelessWidget {
     }
     return ColoredBox(
       color: bg,
-      child: Center(child: mark),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Center(child: mark),
+          if (showProgress)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: MediaQuery.paddingOf(context).bottom,
+              child: Semantics(
+                container: true,
+                liveRegion: true,
+                label: '正在加载',
+                child: ExcludeSemantics(
+                  child: LinearProgressIndicator(
+                    minHeight: 2,
+                    color: brightness == Brightness.dark ? NioColors.darkTeal : NioColors.lightTeal,
+                    backgroundColor: Colors.transparent,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

@@ -346,6 +346,10 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byType(AlbumsScreen), findsOneWidget);
 
+    // Albums was opened from the favorites empty state, so back returns there first.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(FavoritesView), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('今日推荐'), findsOneWidget);
@@ -356,6 +360,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.byType(SearchView), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(AlbumsScreen), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('今日推荐'), findsOneWidget);

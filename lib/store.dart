@@ -9,6 +9,60 @@ const _laterKey = 'later';
 const _historyKey = 'history';
 const _playbackKey = 'playback';
 const _albumsSeenAtKey = 'albums_seen_at';
+const catalogCacheKey = 'catalog_cache';
+const daytimeCacheKey = 'daytime_cache';
+
+/// Last successfully loaded catalog, so cold start can render the home screen
+/// while the network refresh runs.
+Catalog? loadCachedCatalog(SharedPreferences prefs) {
+  final raw = prefs.getString(catalogCacheKey);
+  if (raw == null) return null;
+  try {
+    final json = jsonDecode(raw);
+    if (json is! Map) return null;
+    return Catalog.fromJson(Map<String, dynamic>.from(json));
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<void> saveCachedCatalog(SharedPreferences prefs, Catalog catalog) =>
+    prefs.setString(catalogCacheKey, jsonEncode(catalog.toJson()));
+
+/// Last successfully loaded daytime recordings and still-active live streams.
+DaytimeEpisodes? loadCachedDaytime(SharedPreferences prefs) {
+  final raw = prefs.getString(daytimeCacheKey);
+  if (raw == null) return null;
+  try {
+    final json = jsonDecode(raw);
+    if (json is! Map) return null;
+    List<Episode> read(String key) => [
+          for (final item in (json[key] as List? ?? const []))
+            if (item is Map) Episode.fromJson(Map<String, dynamic>.from(item)),
+        ];
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return (
+      episodes: read('episodes'),
+      liveEpisodes: read('liveEpisodes').where((episode) => isLiveEpisodeActive(episode, now: now)).toList(),
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<void> saveCachedDaytime(
+  SharedPreferences prefs, {
+  required List<Episode> episodes,
+  required List<Episode> liveEpisodes,
+}) {
+  return prefs.setString(
+    daytimeCacheKey,
+    jsonEncode({
+      'episodes': [for (final episode in episodes) episode.toJson()],
+      'liveEpisodes': [for (final episode in liveEpisodes) episode.toJson()],
+    }),
+  );
+}
 
 List<int> loadFavorites(SharedPreferences prefs) =>
     (prefs.getStringList(_favoritesKey) ?? const []).map(int.parse).toList();

@@ -133,9 +133,23 @@ CategorySectionsData groupAlbumsByCategory(List<Album> albums, [List<int> favori
   );
 }
 
-HomeSelection mergeDaytime(HomeSelection fallback, List<Episode> daytime) {
-  if (daytime.isEmpty) return fallback;
+HomeSelection mergeDaytime(HomeSelection fallback, List<Episode> daytime, {List<Episode> liveEpisodes = const []}) {
+  final liveIds = {for (final episode in liveEpisodes) episode.id};
+  final fallbackRecordings = fallback.recordings.where((episode) => !episode.isLive && !liveIds.contains(episode.id)).toList();
+  if (daytime.isEmpty) {
+    return HomeSelection(
+      heading: fallback.heading,
+      episodes: [...liveEpisodes, ...fallbackRecordings],
+      recordings: fallbackRecordings,
+    );
+  }
   final daytimeIds = {for (final episode in daytime) episode.id};
-  final extra = fallback.heading == '今日更新' ? fallback.episodes.where((episode) => !daytimeIds.contains(episode.id)) : const <Episode>[];
-  return HomeSelection(heading: '日间', episodes: [...daytime, ...extra]);
+  final extra = fallback.heading == '今日更新'
+      ? fallbackRecordings.where((episode) => !daytimeIds.contains(episode.id)).toList()
+      : const <Episode>[];
+  final recordings = [
+    ...daytime.where((episode) => !episode.isLive && !liveIds.contains(episode.id)),
+    ...extra,
+  ];
+  return HomeSelection(heading: '日间', episodes: [...liveEpisodes, ...recordings], recordings: recordings);
 }

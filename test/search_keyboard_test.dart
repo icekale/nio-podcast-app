@@ -119,11 +119,16 @@ void main() {
     final albumsList = tester.widget<ListView>(find.descendant(of: find.byType(AlbumsScreen), matching: find.byType(ListView)));
     expect(albumsList.padding!.resolve(TextDirection.ltr).bottom, listBottomPadding(0));
 
-    // Leaving search after the keyboard closes restores the mini player on home.
+    // Leaving search after the keyboard closes restores the mini player on albums,
+    // and popping again returns home.
     tester.view.viewInsets = FakeViewPadding.zero;
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('搜索'));
     await tester.pumpAndSettle();
+    expect(find.byType(MiniPlayerBar), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(AlbumsScreen), findsOneWidget);
     expect(find.byType(MiniPlayerBar), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();

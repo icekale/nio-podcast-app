@@ -138,8 +138,9 @@ void main() {
         headers: {'content-type': 'application/json; charset=utf-8'},
       );
     });
-    final episodes = await NioApi(client: client).fetchDaytimeEpisodes();
-    expect(episodes.single.title, '推荐');
-    expect(episodes.single.albumPic, 'https://cdn.example/p.png');
+    final result = await NioApi(client: client).fetchDaytimeEpisodes();
+    expect(result.episodes.single.title, '推荐');
+    expect(result.episodes.single.albumPic, 'https://cdn.example/p.png');
+    expect(result.liveEpisodes, isEmpty);
   });
 }
