@@ -290,8 +290,7 @@ void main() {
       expect(player.history, isEmpty);
       expect(find.byKey(const Key('queue-sheet')), findsOneWidget);
 
-      final snack = tester.widget<SnackBar>(find.byType(SnackBar));
-      expect(snack.behavior, SnackBarBehavior.floating);
+      expect(find.byKey(const Key('queue-removal-notice')), findsOneWidget);
       expect(find.text('已从播放列表移除：第一集'), findsOneWidget);
       expect(find.text('撤销'), findsOneWidget);
 
@@ -374,6 +373,36 @@ void main() {
       expect(player.index, 0);
       expect(player.current?.id, 1);
       expect(player.playing, isFalse);
+    });
+
+    testWidgets('removal notice leaves queue rows tappable and dismisses itself', (tester) async {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final player = RadioPlayer(skipAudio: true);
+      player.restore(
+        queue: [_episode(1, '第一集'), _episode(2, '第二集'), _episode(3, '第三集')],
+        index: 0,
+        history: const [],
+      );
+      await tester.pumpWidget(NioRadioApp(api: NioApi(client: _client(nowMs)), player: player));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('打开播放列表'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('管理 第三集'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('移出列表'));
+      await tester.pumpAndSettle();
+      expect(find.text('已从播放列表移除：第三集'), findsOneWidget);
+
+      // The notice must not block rows near the bottom of the sheet.
+      await tester.tap(find.text('第二集'));
+      await tester.pumpAndSettle();
+      expect(player.current?.id, 2);
+
+      // The notice times out on its own instead of waiting for 撤销.
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(find.text('已从播放列表移除：第三集'), findsNothing);
     });
   });
 }

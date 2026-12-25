@@ -677,6 +677,14 @@ class RadioPlayer extends ChangeNotifier {
     playing = false;
     position = duration > Duration.zero ? duration : Duration(milliseconds: current!.durationMs);
     await _pauseEngine();
+    // Leave the completed state at 0:00 so just_audio_background's notification
+    // play() replays this episode instead of skipping to queue item 0.
+    if (_loaded && !skipAudio) {
+      _lastSeekAt = DateTime.now();
+      try {
+        await _driveEngine(false, () => engine.seek(Duration.zero));
+      } catch (_) {}
+    }
     notifyListeners();
   }
 

@@ -523,53 +523,37 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
 
   Future<void> _openQueue() async {
     final overlay = Overlay.of(context, rootOverlay: true);
-    final noticeKey = GlobalKey<ScaffoldMessengerState>();
     OverlayEntry? noticeEntry;
     void hideNotice() {
-      noticeKey.currentState?.hideCurrentSnackBar();
       if (noticeEntry?.mounted ?? false) noticeEntry!.remove();
       noticeEntry = null;
     }
 
     void showRemovalNotice(QueueRemoval removal) {
-      if (noticeEntry == null) {
-        // The queue sheet is a modal route above the root Scaffold, so a
-        // SnackBar shown there would sit behind the sheet. A transparent
-        // Scaffold in the root overlay keeps the floating SnackBar above the
-        // sheet while taps outside the SnackBar still reach the rows.
-        noticeEntry = OverlayEntry(
-          builder: (context) => Align(
-            alignment: Alignment.bottomCenter,
-            child: SizedBox(
-              width: double.infinity,
-              height: 240,
-              child: ScaffoldMessenger(
-                key: noticeKey,
-                child: const Scaffold(backgroundColor: Colors.transparent, body: SizedBox.expand()),
-              ),
-            ),
-          ),
-        );
-        overlay.insert(noticeEntry!);
-      }
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        final messenger = noticeKey.currentState;
-        if (messenger == null) return;
-        messenger.hideCurrentSnackBar();
-        messenger.showSnackBar(SnackBar(
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 4),
-          content: Text('已从播放列表移除：${removal.episode.title}'),
-          action: SnackBarAction(
-            label: '撤销',
-            onPressed: () {
-              hideNotice();
+      hideNotice();
+      // The queue sheet is a modal route above the root Scaffold, so the notice
+      // lives in the root overlay. It covers only its own bar so rows above it
+      // stay tappable, and it dismisses itself after 4s.
+      late final OverlayEntry entry;
+      entry = OverlayEntry(
+        builder: (context) => Positioned(
+          left: 16,
+          right: 16,
+          bottom: math.max(16.0, MediaQuery.paddingOf(context).bottom),
+          child: _QueueRemovalNotice(
+            removal: removal,
+            onUndo: () {
+              if (identical(noticeEntry, entry)) hideNotice();
               unawaited(widget.player.undoRemove(removal));
             },
+            onTimeout: () {
+              if (identical(noticeEntry, entry)) hideNotice();
+            },
           ),
-        ));
-      });
+        ),
+      );
+      noticeEntry = entry;
+      overlay.insert(entry);
     }
 
     await showModalBottomSheet<void>(
@@ -1102,6 +1086,21 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           ),
+          if (widget.stale || widget.refreshing || widget.error != null)
+            SliverToBoxAdapter(
+              child: ColoredBox(
+                color: palette.aqua,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+                  child: Row(
+                    children: [
+                      Expanded(child: Text(widget.refreshing ? '正在刷新目录…' : widget.error != null ? '目录刷新失败，继续使用缓存内容' : '显示的是上次缓存的目录')),
+                      TextButton(onPressed: widget.onRetry, child: Text(widget.refreshing ? '刷新中' : '刷新目录')),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           SliverToBoxAdapter(
             child: Container(
               key: _recKey,
@@ -1171,16 +1170,6 @@ class _HomeScreenState extends State<HomeScreen> {
                                 : 0,
                             onPlay: () => widget.onPlay(episode),
                           ),
-                      ],
-                    ),
-                  ),
-                if (widget.stale || widget.refreshing || widget.error != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 16),
-                    child: Row(
-                      children: [
-                        Expanded(child: Text(widget.refreshing ? '正在刷新目录…' : widget.error != null ? '目录刷新失败，继续使用缓存内容' : '显示的是上次缓存的目录')),
-                        TextButton(onPressed: widget.onRetry, child: Text(widget.refreshing ? '刷新中' : '刷新目录')),
                       ],
                     ),
                   ),
@@ -2296,5 +2285,75 @@ class _RenderMeasureSize extends RenderProxyBox {
     if (measured == _lastSize) return;
     _lastSize = measured;
     WidgetsBinding.instance.addPostFrameCallback((_) => onChange(measured));
+  }
+}
+
+/// Floating undo notice shown above the modal queue sheet. It covers only its
+/// own bar so rows above it stay tappable, and dismisses itself after 4s.
+class _QueueRemovalNotice extends StatefulWidget {
+  const _QueueRemovalNotice({
+    required this.removal,
+    required this.onUndo,
+    required this.onTimeout,
+  });
+
+  final QueueRemoval removal;
+  final VoidCallback onUndo;
+  final VoidCallback onTimeout;
+
+  @override
+  State<_QueueRemovalNotice> createState() => _QueueRemovalNoticeState();
+}
+
+class _QueueRemovalNoticeState extends State<_QueueRemovalNotice> {
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer(const Duration(seconds: 4), widget.onTimeout);
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Semantics(
+      liveRegion: true,
+      child: Material(
+        key: const Key('queue-removal-notice'),
+        color: scheme.inverseSurface,
+        elevation: 6,
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '已从播放列表移除：${widget.removal.episode.title}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: scheme.onInverseSurface, fontSize: 14, height: 1.4),
+                ),
+              ),
+              TextButton(
+                onPressed: widget.onUndo,
+                style: TextButton.styleFrom(
+                  foregroundColor: scheme.inversePrimary,
+                  minimumSize: const Size(0, 44),
+                ),
+                child: const Text('撤销'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
