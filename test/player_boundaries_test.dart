@@ -113,6 +113,32 @@ void main() {
       expect(h.platform.loadRequests, hasLength(1));
     });
 
+    test('a notification play after the queue end replays the last episode, not the first', () async {
+      await h.player.playQueue([_episode(1), _episode(2)], 0);
+      await pumpEventQueue();
+      h.fake.emitIndex(1);
+      await pumpEventQueue();
+      expect(h.player.current?.id, 2);
+
+      h.fake.emitCompleted();
+      await pumpEventQueue();
+      expect(h.player.ended, isTrue);
+
+      // just_audio_background's play() skips to item 0 while the engine is completed.
+      if (h.fake.state == ProcessingStateMessage.completed) {
+        h.fake.emitIndex(0);
+        await pumpEventQueue();
+      }
+      h.fake.emitPlaying(true);
+      await pumpEventQueue();
+
+      expect(h.player.current?.id, 2);
+      expect(h.player.index, 1);
+      expect(h.player.ended, isFalse);
+      expect(h.player.playing, isTrue);
+      expect(h.player.position.inSeconds, 0);
+    });
+
     test('a second completion after replay stops at the end again', () async {
       await h.player.playQueue([_episode(1)], 0);
       await pumpEventQueue();

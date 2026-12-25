@@ -254,6 +254,45 @@ void main() {
     expect(loadCachedCatalog(prefs)!.albums.single.latestEpisode!.title, '刷新目录节目');
   });
 
+  testWidgets('stale catalog notice stays visible above a long cached episode list', (tester) async {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final prefs = await SharedPreferences.getInstance();
+    final albums = [
+      for (var i = 1; i <= 12; i++)
+        {
+          'id': i,
+          'name': '专辑$i',
+          'imageUrl': '',
+          'category': 'news',
+          'episodeCount': 1,
+          'latestEpisode': {
+            'id': 100 + i,
+            'title': '缓存节目$i',
+            'albumId': i,
+            'albumName': '专辑$i',
+            'albumPic': '',
+            'host': '',
+            'duration': 60000,
+            'onlineTime': nowMs - i * 1000,
+            'audioUrl': 'https://cdn.example/$i.m4a',
+          },
+        },
+    ];
+    await saveCachedCatalog(prefs, Catalog.fromJson({'generatedAt': nowMs, 'albums': albums}));
+    final client = MockClient((request) async {
+      if (request.url.toString() == daytimeUrl) {
+        return http.Response(jsonEncode(_daytimePayload(nowMs, const [])), 200, headers: _jsonHeaders);
+      }
+      throw const SocketException('offline');
+    });
+    await tester.pumpWidget(NioRadioApp(api: NioApi(client: client), player: RadioPlayer(skipAudio: true)));
+    await tester.pumpAndSettle();
+
+    expect(find.text('目录刷新失败，继续使用缓存内容'), findsOneWidget);
+    expect(tester.getBottomLeft(find.text('目录刷新失败，继续使用缓存内容')).dy, lessThan(600));
+    expect(tester.getTopLeft(find.text('缓存节目12')).dy, greaterThan(600));
+  });
+
   testWidgets('first launch network failure shows a readable Chinese error page with reload', (tester) async {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     var offline = true;
