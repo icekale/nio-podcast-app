@@ -276,8 +276,10 @@ void main() {
     expect(meta.style!.fontSize, 12.5);
     expect(meta.style!.color, palette.muted);
 
-    final menuIcon = tester.widget<Icon>(find.byIcon(Icons.more_horiz));
-    expect(menuIcon.size, 20);
+    // Both rows expose the management menu (the current row keeps its music icon too).
+    final menuIcons = tester.widgetList<Icon>(find.byIcon(Icons.more_horiz)).toList();
+    expect(menuIcons, hasLength(2));
+    expect(menuIcons.every((icon) => icon.size == 20), isTrue);
     await tester.tap(find.byTooltip('管理 队列节目2'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('下一首播放'));

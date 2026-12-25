@@ -30,16 +30,24 @@ class RadioApp extends StatefulWidget {
 }
 
 class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
-  AppScreen _screen = AppScreen.home;
-  AppScreen? _albumReturn;
+  /// Page stack: the top is the current screen. List screens keep their state
+  /// (scroll offset, category expansion, search query) while covered.
+  final List<AppScreen> _stack = [AppScreen.home];
+  AppScreen get _screen => _stack.last;
+  AppScreen? get _albumReturn => _screen == AppScreen.album && _stack.length >= 2 ? _stack[_stack.length - 2] : null;
   Album? _album;
   String _searchQuery = '';
   Catalog? _catalog;
   HomeSelection? _home;
+  List<Episode> _daytime = const [];
+  List<Episode> _liveEpisodes = const [];
   Object? _error;
   var _loading = true;
   var _refreshing = false;
   var _stale = false;
+  var _daytimeRefreshing = false;
+  var _loadSeq = 0;
+  Timer? _daytimeTimer;
   final _favoriteIds = <int>[];
   final _later = <Episode>[];
   var _albumsSeenAt = 0;
@@ -76,10 +84,23 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
         _navTick.value++;
       }
     });
-    _lifecycle = AppLifecycleListener(onPause: _persistPlayback);
+    _lifecycle = AppLifecycleListener(onPause: _persistPlayback, onResume: _handleResume);
     widget.player.addListener(_persistPlayback);
-    _load();
-    unawaited(_restore());
+    unawaited(_start());
+    _daytimeTimer = Timer.periodic(daytimeRefreshInterval, (_) => unawaited(_refreshDaytime()));
+  }
+
+  /// Restores local data and hydrates the cached catalog before touching the
+  /// network, so a cold start with a cache paints the home screen immediately.
+  Future<void> _start() async {
+    try {
+      await _restore();
+    } catch (_) {
+      // Storage unavailable: still try the network so the user is not stuck on the splash.
+    }
+    if (!mounted) return;
+    _hydrateCache();
+    await _load();
   }
 
   @override
@@ -89,6 +110,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     _navTick.dispose();
     _coverTick.dispose();
     _sleep?.cancel();
+    _daytimeTimer?.cancel();
     widget.player.removeListener(_persistPlayback);
     _lifecycle?.dispose();
     super.dispose();
@@ -138,6 +160,54 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     );
   }
 
+  /// Paints the last successful catalog and daytime list from disk while the
+  /// network refresh runs in the background.
+  void _hydrateCache() {
+    final prefs = _prefs;
+    if (prefs == null) return;
+    final cached = loadCachedCatalog(prefs);
+    if (cached == null) return;
+    final catalog = widget.api.augmentCatalog(cached);
+    final daytime = loadCachedDaytime(prefs);
+    if (daytime != null) {
+      if (daytime.episodes.isNotEmpty) _daytime = daytime.episodes;
+      _liveEpisodes = daytime.liveEpisodes;
+    }
+    setState(() {
+      _catalog = catalog;
+      _home = mergeDaytime(selectHomeEpisodes(catalog.albums), _daytime, liveEpisodes: _liveEpisodes);
+      _loading = false;
+      _stale = true;
+    });
+  }
+
+  void _persistCatalog(Catalog catalog) {
+    final prefs = _prefs;
+    if (prefs == null) return;
+    unawaited(saveCachedCatalog(prefs, catalog));
+  }
+
+  void _applyDaytime(DaytimeEpisodes daytime) {
+    // A live-only response still carries fresh live status; keep the previous recordings.
+    if (daytime.episodes.isNotEmpty) _daytime = daytime.episodes;
+    _liveEpisodes = daytime.liveEpisodes;
+    _syncLivePlayback();
+    final prefs = _prefs;
+    if (prefs != null) {
+      unawaited(saveCachedDaytime(prefs, episodes: _daytime, liveEpisodes: _liveEpisodes));
+    }
+  }
+
+  /// The initial daytime request is capped so a slow daytime service cannot
+  /// hold the catalog-driven home screen hostage.
+  Future<DaytimeEpisodes?> _fetchDaytime() async {
+    try {
+      return await widget.api.fetchDaytimeEpisodes().timeout(daytimeLoadTimeout);
+    } catch (_) {
+      return null;
+    }
+  }
+
   void _persistPlayback() {
     final prefs = _prefs;
     if (prefs == null) return;
@@ -164,7 +234,12 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     ));
   }
 
+  void _handleResume() {
+    unawaited(_refreshDaytime());
+  }
+
   Future<void> _load() async {
+    final seq = ++_loadSeq;
     setState(() {
       if (_catalog == null) {
         _loading = true;
@@ -173,34 +248,78 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
       }
       _error = null;
     });
+    // Daytime runs in parallel with the catalog: whichever finishes first
+    // updates its part of the home screen (P1-17).
+    unawaited(_fetchDaytime().then((daytime) {
+      if (daytime == null || !mounted || seq != _loadSeq) return;
+      _applyDaytime(daytime);
+      final catalog = _catalog;
+      if (catalog == null) return;
+      setState(() {
+        _home = mergeDaytime(selectHomeEpisodes(catalog.albums), _daytime, liveEpisodes: _liveEpisodes);
+      });
+    }));
     try {
       final catalog = await widget.api.fetchCatalog();
-      var daytime = const <Episode>[];
-      try {
-        daytime = await widget.api.fetchDaytimeEpisodes();
-      } catch (_) {}
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       final fallback = selectHomeEpisodes(catalog.albums);
       setState(() {
         _catalog = catalog;
-        _home = mergeDaytime(fallback, daytime);
+        _home = mergeDaytime(fallback, _daytime, liveEpisodes: _liveEpisodes);
         _loading = false;
         _refreshing = false;
         _stale = false;
       });
+      _persistCatalog(catalog);
       final sections = groupAlbumsByCategory(catalog.albums, _favoriteIds);
       unawaited(CoverStore.prefetch([
         for (final group in sections.groups) ...group.albums,
         ...sections.rest,
       ]));
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _error = error;
         _loading = false;
         _refreshing = false;
         _stale = _catalog != null;
       });
+    }
+  }
+
+  Future<void> _refreshDaytime() async {
+    final catalog = _catalog;
+    if (catalog == null || _daytimeRefreshing) return;
+    _daytimeRefreshing = true;
+    try {
+      final daytime = await widget.api.fetchDaytimeEpisodes();
+      if (!mounted) return;
+      _applyDaytime(daytime);
+      final fallback = selectHomeEpisodes(catalog.albums);
+      setState(() {
+        _home = mergeDaytime(fallback, _daytime, liveEpisodes: _liveEpisodes);
+      });
+    } catch (_) {
+      // Keep the current recording list and any live stream through an outage.
+    } finally {
+      _daytimeRefreshing = false;
+    }
+  }
+
+  void _syncLivePlayback() {
+    final currentLive = widget.player.liveEpisode;
+    if (currentLive == null) return;
+    Episode? updated;
+    for (final episode in _liveEpisodes) {
+      if (episode.id == currentLive.id && episode.audioUrl.isNotEmpty) {
+        updated = episode;
+        break;
+      }
+    }
+    if (updated == null) {
+      unawaited(widget.player.stopLive());
+    } else {
+      widget.player.updateLiveEpisode(updated);
     }
   }
 
@@ -216,10 +335,13 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
       );
 
   void _go(AppScreen screen, {Album? album, String? query}) {
+    // Ignore taps while the list overlay is sliding back to home.
+    if (_pageSlide.status == AnimationStatus.reverse) return;
     final previous = _screen;
     if (screen == AppScreen.album) {
-      if (_screen != AppScreen.album) _albumReturn = _screen;
-      _screen = AppScreen.album;
+      // Dismiss the search keyboard before the album page covers the list.
+      FocusManager.instance.primaryFocus?.unfocus();
+      if (previous != AppScreen.album) _stack.add(AppScreen.album);
       if (album != null) _album = album;
       _coverTick.value++;
       if (_pageSlide.isDismissed) _pageSlide.forward();
@@ -228,8 +350,9 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
       setState(() {});
       return;
     }
-    final fromHome = _screen == AppScreen.home || _pageSlide.isDismissed;
-    _screen = screen;
+    if (previous == screen) return;
+    final fromHome = previous == AppScreen.home || _pageSlide.isDismissed;
+    _stack.add(screen);
     if (query != null) _searchQuery = query;
     _syncFavoritesWatermark(previous, _screen);
     _navTick.value++;
@@ -239,30 +362,42 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
 
   void _back() {
     if (_screen == AppScreen.album) {
+      if (_coverSlide.status == AnimationStatus.reverse) return;
       final previous = _screen;
       _coverSlide.reverse().whenComplete(() {
         if (!mounted || _coverSlide.isAnimating) return;
-        final next = _albumReturn ?? AppScreen.albums;
-        _screen = next;
+        if (_stack.length < 2 || _stack.last != AppScreen.album) return;
+        final next = _stack[_stack.length - 2];
+        // Sync while _albumReturn still points at the screen underneath.
+        _syncFavoritesWatermark(previous, next);
+        _stack.removeLast();
         _album = null;
         _coverTick.value++;
-        _syncFavoritesWatermark(previous, next);
         setState(() {});
       });
       return;
     }
     if (_screen == AppScreen.home) return;
     final previous = _screen;
-    if (previous == AppScreen.favorites) {
+    final target = _stack.length >= 2 ? _stack[_stack.length - 2] : AppScreen.home;
+    if (target == AppScreen.home) {
+      if (_pageSlide.status == AnimationStatus.reverse) return;
       _syncFavoritesWatermark(previous, AppScreen.home);
-      setState(() {});
+      _pageSlide.reverse().whenComplete(() {
+        if (!mounted || _pageSlide.isAnimating) return;
+        if (_stack.length < 2 || _stack.last != previous) return;
+        _stack.removeLast();
+        _navTick.value++;
+        setState(() {});
+      });
+      return;
     }
-    _pageSlide.reverse().whenComplete(() {
-      if (!mounted || _pageSlide.isAnimating) return;
-      _screen = AppScreen.home;
-      _navTick.value++;
-      if (previous != AppScreen.favorites) setState(() {});
-    });
+    // Pop to the previous list screen: it stayed mounted underneath, so its
+    // scroll offset, expanded categories and search text survive.
+    _stack.removeLast();
+    _syncFavoritesWatermark(previous, target);
+    _navTick.value++;
+    setState(() {});
   }
 
   // 对齐 web App.jsx：进收藏页立刻把水位落盘，离开时才推进内存水位以清角标。
@@ -281,6 +416,22 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     }
   }
 
+  String _backTooltipFor(AppScreen screen) {
+    final index = _stack.lastIndexOf(screen);
+    final below = index > 0 ? _stack[index - 1] : AppScreen.home;
+    return switch (screen) {
+      AppScreen.album => switch (below) {
+          AppScreen.search => '返回搜索',
+          AppScreen.favorites => '返回专辑收藏',
+          _ => '返回全部专辑',
+        },
+      AppScreen.albums => below == AppScreen.favorites ? '返回专辑收藏' : '返回主页',
+      AppScreen.search => below == AppScreen.favorites ? '返回专辑收藏' : '返回全部专辑',
+      AppScreen.favorites => '返回主页',
+      AppScreen.home => '返回主页',
+    };
+  }
+
   void _persistAlbumsSeen(int timestamp) {
     final prefs = _prefs;
     if (prefs == null) {
@@ -296,11 +447,17 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
   }
 
   Future<void> _play(Episode episode, [List<Episode>? queue]) {
+    if (episode.isLive) return widget.player.playLive(episode);
     if (isLoopingEpisode(episode) && _sleepLabel == '本集结束') {
       _sleep?.cancel();
       setState(() => _sleepLabel = null);
     }
     return widget.player.playEpisode(episode, queue);
+  }
+
+  Future<void> _playHomeEpisode(Episode episode) {
+    if (episode.isLive) return widget.player.playLive(episode);
+    return _play(episode, _home!.recordings);
   }
 
   void _toggleFavorite(int albumId) {
@@ -338,8 +495,8 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
 
   void _setSleep(int? minutes, {bool episodeEnd = false}) {
     _sleep?.cancel();
-    // Web disables episode-end sleep for loop-one white-noise tracks.
-    if (episodeEnd && isLoopingEpisode(widget.player.current)) {
+    // Web disables episode-end sleep for loop-one white-noise tracks and live streams.
+    if (episodeEnd && (isLoopingEpisode(widget.player.current) || widget.player.liveEpisode != null)) {
       widget.player.stopAfterEpisode = false;
       setState(() => _sleepLabel = null);
       return;
@@ -355,12 +512,66 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     }
     setState(() => _sleepLabel = '$minutes 分钟');
     _sleep = Timer(Duration(minutes: minutes), () {
-      if (widget.player.playing) widget.player.toggle();
+      if (widget.player.liveEpisode != null) {
+        unawaited(widget.player.stopLive());
+      } else if (widget.player.playing) {
+        widget.player.toggle();
+      }
       if (mounted) setState(() => _sleepLabel = null);
     });
   }
 
   Future<void> _openQueue() async {
+    final overlay = Overlay.of(context, rootOverlay: true);
+    final noticeKey = GlobalKey<ScaffoldMessengerState>();
+    OverlayEntry? noticeEntry;
+    void hideNotice() {
+      noticeKey.currentState?.hideCurrentSnackBar();
+      if (noticeEntry?.mounted ?? false) noticeEntry!.remove();
+      noticeEntry = null;
+    }
+
+    void showRemovalNotice(QueueRemoval removal) {
+      if (noticeEntry == null) {
+        // The queue sheet is a modal route above the root Scaffold, so a
+        // SnackBar shown there would sit behind the sheet. A transparent
+        // Scaffold in the root overlay keeps the floating SnackBar above the
+        // sheet while taps outside the SnackBar still reach the rows.
+        noticeEntry = OverlayEntry(
+          builder: (context) => Align(
+            alignment: Alignment.bottomCenter,
+            child: SizedBox(
+              width: double.infinity,
+              height: 240,
+              child: ScaffoldMessenger(
+                key: noticeKey,
+                child: const Scaffold(backgroundColor: Colors.transparent, body: SizedBox.expand()),
+              ),
+            ),
+          ),
+        );
+        overlay.insert(noticeEntry!);
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final messenger = noticeKey.currentState;
+        if (messenger == null) return;
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(SnackBar(
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 4),
+          content: Text('已从播放列表移除：${removal.episode.title}'),
+          action: SnackBarAction(
+            label: '撤销',
+            onPressed: () {
+              hideNotice();
+              unawaited(widget.player.undoRemove(removal));
+            },
+          ),
+        ));
+      });
+    }
+
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -379,7 +590,10 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
               onTab: (tab) => setState(() => _queueTab = tab),
               onPlay: (episode) => _play(episode, widget.player.queue),
               onPlayLater: (episode) => _play(episode, _later),
-              onRemove: widget.player.removeFromQueue,
+              onRemove: (id) async {
+                final removal = await widget.player.removeFromQueue(id);
+                if (removal != null && mounted) showRemovalNotice(removal);
+              },
               onPlayNext: widget.player.playNext,
               onRemoveLater: _removeLater,
               onSleepMinutes: (minutes) => _setSleep(minutes),
@@ -391,6 +605,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
         );
       },
     );
+    if (mounted) hideNotice();
   }
 
   void _onMiniPlayerSize(Size size) {
@@ -431,7 +646,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
               child: ListenableBuilder(
                 listenable: widget.player,
                 builder: (context, _) {
-                  final show = !_loading && widget.player.current != null && !hideMiniPlayer;
+                  final show = !_loading && (widget.player.current != null || widget.player.liveEpisode != null) && !hideMiniPlayer;
                   return AnimatedSwitcher(
                     duration: miniMotion,
                     switchInCurve: Curves.easeOutCubic,
@@ -454,6 +669,9 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
                               onToggle: widget.player.toggle,
                               onSeek: widget.player.seek,
                               onOpenQueue: _openQueue,
+                              onStopLive: widget.player.stopLive,
+                              onRetryLive: widget.player.retryLive,
+                              onRetry: widget.player.retry,
                             ),
                           )
                         : const SizedBox.shrink(key: ValueKey('mini-off')),
@@ -477,15 +695,11 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
       return _splash(context);
     }
     if (_catalog == null) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('$_error', textAlign: TextAlign.center),
-            const SizedBox(height: 12),
-            TextButton(onPressed: _load, child: const Text('刷新目录')),
-          ],
-        ),
+      return CatalogErrorView(
+        error: _error,
+        onRetry: _load,
+        miniPlayerHeight: _miniPlayerHeight,
+        miniPlayerVisible: widget.player.current != null || widget.player.liveEpisode != null,
       );
     }
     final catalog = _catalog!;
@@ -506,14 +720,15 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
             refreshing: _refreshing,
             error: _error,
             onRetry: _load,
-            onPlay: (episode) => _play(episode, _home!.episodes),
+            onPlay: _playHomeEpisode,
             onPlayAll: () {
-              if (_home!.episodes.isEmpty) return;
-              final rec = _home!.episodes.first;
-              if (widget.player.current?.id == rec.id) {
+              final recordings = _home!.recordings;
+              if (recordings.isEmpty) return;
+              final rec = recordings.first;
+              if (widget.player.liveEpisode == null && widget.player.current?.id == rec.id) {
                 widget.player.toggle();
               } else {
-                _play(rec, _home!.episodes);
+                _play(rec, recordings);
               }
             },
             onResume: () {
@@ -538,7 +753,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
                       color: palette.surface,
                       child: _screen == AppScreen.home
                           ? const SizedBox.expand()
-                          : _listPage(catalog),
+                          : _listPages(catalog),
                     ),
                   );
                 },
@@ -569,28 +784,69 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     );
   }
 
-  AppScreen get _listScreen {
-    if (_screen == AppScreen.album) return _albumReturn ?? AppScreen.albums;
+  AppScreen? get _listScreen {
+    if (_screen == AppScreen.home) return null;
+    if (_screen == AppScreen.album) return _stack.length >= 2 ? _stack[_stack.length - 2] : AppScreen.albums;
     return _screen;
   }
 
-  Widget _listPage(Catalog catalog) {
+  /// Keeps every list screen on the stack mounted (hidden pages are [Offstage])
+  /// so scroll offsets, category expansion and search text survive push/pop.
+  Widget _listPages(Catalog catalog) {
+    final pages = <AppScreen>[
+      for (final screen in _stack)
+        if (screen == AppScreen.albums || screen == AppScreen.search || screen == AppScreen.favorites) screen,
+    ];
+    if (pages.isEmpty) return const SizedBox.expand();
+    final active = _listScreen;
     final showGrid = _pageSlide.status != AnimationStatus.forward;
-    if (_listScreen == AppScreen.search) {
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        for (final page in pages)
+          Positioned.fill(
+            child: Offstage(
+              offstage: page != active,
+              child: KeyedSubtree(
+                key: ValueKey(page),
+                child: _listPage(
+                  catalog,
+                  page,
+                  showGrid: page == active ? showGrid : true,
+                  keyboardOpen: keyboardOpen,
+                  active: page == active,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _listPage(
+    Catalog catalog,
+    AppScreen screen, {
+    required bool showGrid,
+    required bool keyboardOpen,
+    required bool active,
+  }) {
+    if (screen == AppScreen.search) {
       return SearchView(
         catalog: catalog,
         query: _searchQuery,
         favoriteIds: _favoriteIds,
         showGrid: showGrid,
         miniPlayerHeight: _miniPlayerHeight,
-        miniPlayerVisible: !(_screen == AppScreen.search && MediaQuery.viewInsetsOf(context).bottom > 0),
+        miniPlayerVisible: !(active && keyboardOpen),
+        backTooltip: _backTooltipFor(AppScreen.search),
         onBack: _back,
         onQuery: (value) => setState(() => _searchQuery = value),
         onOpenAlbum: (album) => _go(AppScreen.album, album: album),
         onToggleFavorite: _toggleFavorite,
       );
     }
-    if (_listScreen == AppScreen.favorites) {
+    if (screen == AppScreen.favorites) {
       return FavoritesView(
         catalog: catalog,
         favoriteIds: _favoriteIds,
@@ -607,6 +863,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
       favoriteIds: _favoriteIds,
       showGrid: showGrid,
       miniPlayerHeight: _miniPlayerHeight,
+      backTooltip: _backTooltipFor(AppScreen.albums),
       onBack: _back,
       onSearch: () => _go(AppScreen.search),
       onOpenAlbum: (album) => _go(AppScreen.album, album: album),
@@ -620,10 +877,85 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
       album: _album!,
       favorited: _favoriteIds.contains(_album!.id),
       miniPlayerHeight: _miniPlayerHeight,
+      backTooltip: _backTooltipFor(AppScreen.album),
       onBack: _back,
       onPlay: (episode, queue) => _play(episode, queue),
       onAddLater: _addLater,
       onToggleFavorite: () => _toggleFavorite(_album!.id),
+    );
+  }
+}
+
+/// Full-screen catalog failure state: scrollable, centered and readable,
+/// replacing the raw exception text.
+class CatalogErrorView extends StatelessWidget {
+  const CatalogErrorView({
+    super.key,
+    required this.error,
+    required this.onRetry,
+    this.miniPlayerHeight = 0,
+    this.miniPlayerVisible = false,
+  });
+
+  final Object? error;
+  final Future<void> Function() onRetry;
+  final double miniPlayerHeight;
+  final bool miniPlayerVisible;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = NioPalette(Theme.of(context).brightness);
+    final media = MediaQuery.of(context);
+    final top = media.padding.top + 24;
+    final bottom = miniPlayerVisible
+        ? listBottomPadding(media.padding.bottom, miniPlayerHeight: miniPlayerHeight)
+        : media.padding.bottom + 24;
+    final error = this.error;
+    final detail = error is ApiException ? error.message : '请检查网络后重试';
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final minHeight = math.max(0.0, constraints.maxHeight - top - bottom);
+        return SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(24, top, 24, bottom),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: minHeight),
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.cloud_off_outlined, size: 40, color: palette.mutedStrong),
+                  const SizedBox(height: 16),
+                  Semantics(
+                    header: true,
+                    child: Text(
+                      '目录暂时无法加载',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, color: palette.ink),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    detail,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 14, height: 1.5, color: palette.mutedStrong),
+                  ),
+                  const SizedBox(height: 24),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 240),
+                    child: PrimaryPillButton(
+                      label: '重新加载',
+                      icon: Icons.refresh,
+                      onPressed: () {
+                        unawaited(onRetry());
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -696,15 +1028,16 @@ class _HomeScreenState extends State<HomeScreen> {
       listenable: widget.player,
       builder: (context, _) {
     final palette = NioPalette(Theme.of(context).brightness);
-    final rec = widget.home.episodes.isEmpty ? null : widget.home.episodes.first;
-    final playingRec = rec != null && widget.player.current?.id == rec.id;
+    final rec = widget.home.recordings.isEmpty ? null : widget.home.recordings.first;
+    final liveActive = widget.player.liveEpisode != null;
+    final playingRec = !liveActive && rec != null && widget.player.current?.id == rec.id;
     final episodes = widget.home.episodes.take(_visible).toList();
     final showContinue = MediaQuery.sizeOf(context).width >= 360;
     String playLabel = '全部播放';
     var playIcon = Icons.play_arrow;
     if (playingRec) {
-      playLabel = widget.player.playing ? '暂停' : '继续播放';
-      playIcon = widget.player.playing ? Icons.pause : Icons.play_arrow;
+      playLabel = widget.player.playing ? '暂停' : widget.player.ended ? '重播' : '继续播放';
+      playIcon = widget.player.playing ? Icons.pause : widget.player.ended ? Icons.replay : Icons.play_arrow;
     }
 
     return RefreshIndicator(
@@ -730,7 +1063,25 @@ class _HomeScreenState extends State<HomeScreen> {
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (_scrolled && widget.player.current != null && showContinue)
+                  if (_scrolled && liveActive && showContinue)
+                    TextButton(
+                      onPressed: widget.player.stopLive,
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(0, 44),
+                        padding: const EdgeInsets.symmetric(horizontal: 9.6, vertical: 6.4),
+                        textStyle: const TextStyle(fontSize: 12.5, height: 1.2, fontWeight: FontWeight.w600),
+                        foregroundColor: palette.danger,
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.stop, size: 14),
+                          SizedBox(width: 4),
+                          Text('直播中 · 停止'),
+                        ],
+                      ),
+                    )
+                  else if (_scrolled && widget.player.current != null && showContinue)
                     TextButton(
                       onPressed: widget.onResume,
                       style: TextButton.styleFrom(
@@ -738,7 +1089,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         padding: const EdgeInsets.symmetric(horizontal: 9.6, vertical: 6.4),
                         textStyle: const TextStyle(fontSize: 12.5, height: 1.2, fontWeight: FontWeight.w600),
                       ),
-                      child: const Text('▶ 继续播放'),
+                      child: Text(widget.player.ended ? '▶ 重播' : '▶ 继续播放'),
                     ),
                   IconCircleButton(
                     icon: Icons.favorite_border,
@@ -790,7 +1141,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   PrimaryPillButton(
                     label: playLabel,
                     icon: playIcon,
-                    onPressed: widget.home.episodes.isEmpty ? null : widget.onPlayAll,
+                    onPressed: widget.home.recordings.isEmpty ? null : widget.onPlayAll,
                   ),
                 ],
               ),
@@ -811,8 +1162,11 @@ class _HomeScreenState extends State<HomeScreen> {
                         for (final episode in episodes)
                           EpisodeRow(
                             episode: episode,
-                            active: widget.player.current?.id == episode.id,
-                            progress: widget.player.current?.id == episode.id && widget.player.duration.inSeconds > 0
+                            active: (widget.player.liveEpisode?.id ?? widget.player.current?.id) == episode.id,
+                            progress: !episode.isLive &&
+                                    widget.player.liveEpisode == null &&
+                                    widget.player.current?.id == episode.id &&
+                                    widget.player.duration.inSeconds > 0
                                 ? (widget.player.position.inMilliseconds / widget.player.duration.inMilliseconds * 100).clamp(0, 100)
                                 : 0,
                             onPlay: () => widget.onPlay(episode),
@@ -849,6 +1203,7 @@ class AlbumsScreen extends StatelessWidget {
     required this.favoriteIds,
     this.showGrid = true,
     this.miniPlayerHeight = 0,
+    this.backTooltip = '返回主页',
     required this.onBack,
     required this.onSearch,
     required this.onOpenAlbum,
@@ -859,6 +1214,7 @@ class AlbumsScreen extends StatelessWidget {
   final List<int> favoriteIds;
   final bool showGrid;
   final double miniPlayerHeight;
+  final String backTooltip;
   final VoidCallback onBack;
   final VoidCallback onSearch;
   final ValueChanged<Album> onOpenAlbum;
@@ -870,7 +1226,7 @@ class AlbumsScreen extends StatelessWidget {
     return Column(
       children: [
         TopBar(
-          leading: IconCircleButton(icon: Icons.arrow_back, tooltip: '返回主页', onPressed: onBack),
+          leading: IconCircleButton(icon: Icons.arrow_back, tooltip: backTooltip, onPressed: onBack),
           title: const Text('全部专辑', maxLines: 1, softWrap: false, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
           trailing: IconCircleButton(icon: Icons.search, tooltip: '搜索', onPressed: onSearch),
         ),
@@ -890,7 +1246,10 @@ class AlbumsScreen extends StatelessWidget {
   }
 }
 
-class SearchView extends StatelessWidget {
+/// Delay between the last keystroke and the search filter update.
+const Duration searchDebounceDuration = Duration(milliseconds: 120);
+
+class SearchView extends StatefulWidget {
   const SearchView({
     super.key,
     required this.catalog,
@@ -899,6 +1258,7 @@ class SearchView extends StatelessWidget {
     this.showGrid = true,
     this.miniPlayerHeight = 0,
     this.miniPlayerVisible = true,
+    this.backTooltip = '返回全部专辑',
     required this.onBack,
     required this.onQuery,
     required this.onOpenAlbum,
@@ -911,38 +1271,90 @@ class SearchView extends StatelessWidget {
   final bool showGrid;
   final double miniPlayerHeight;
   final bool miniPlayerVisible;
+  final String backTooltip;
   final VoidCallback onBack;
   final ValueChanged<String> onQuery;
   final ValueChanged<Album> onOpenAlbum;
   final ValueChanged<int> onToggleFavorite;
 
   @override
+  State<SearchView> createState() => _SearchViewState();
+}
+
+class _SearchViewState extends State<SearchView> {
+  late String _input = widget.query;
+  late String _applied = widget.query;
+  Timer? _debounce;
+
+  @override
+  void didUpdateWidget(SearchView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.query != oldWidget.query && widget.query != _input) {
+      _debounce?.cancel();
+      _input = widget.query;
+      _applied = widget.query;
+    }
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    super.dispose();
+  }
+
+  void _onChanged(String value) {
+    setState(() => _input = value);
+    widget.onQuery(value);
+    _debounce?.cancel();
+    _debounce = Timer(searchDebounceDuration, () {
+      if (!mounted) return;
+      setState(() => _applied = value);
+    });
+  }
+
+  void _onSubmitted(String value) {
+    _debounce?.cancel();
+    if (_applied != value) setState(() => _applied = value);
+    if (widget.query != value) widget.onQuery(value);
+  }
+
+  void _clear() {
+    _debounce?.cancel();
+    setState(() {
+      _input = '';
+      _applied = '';
+    });
+    widget.onQuery('');
+  }
+
+  @override
   Widget build(BuildContext context) {
     final palette = NioPalette(Theme.of(context).brightness);
+    final query = _applied;
     final searching = query.trim().isNotEmpty;
     final value = query.trim().toLowerCase();
     final filtered = searching
-        ? catalog.albums.where((album) => '${album.name} ${album.description} ${album.host}'.toLowerCase().contains(value)).toList()
+        ? widget.catalog.albums.where((album) => '${album.name} ${album.description} ${album.host}'.toLowerCase().contains(value)).toList()
         : const <Album>[];
     return Column(
       children: [
         TopBar(
-          leading: IconCircleButton(icon: Icons.arrow_back, tooltip: '返回', onPressed: onBack),
-          title: SearchField(value: query, onChanged: onQuery),
-          trailing: query.isEmpty
+          leading: IconCircleButton(icon: Icons.arrow_back, tooltip: widget.backTooltip, onPressed: widget.onBack),
+          title: SearchField(value: _input, onChanged: _onChanged, onSubmitted: _onSubmitted),
+          trailing: _input.isEmpty
               ? const SizedBox(width: 44)
-              : IconCircleButton(icon: Icons.close, tooltip: '清空搜索', size: 20, onPressed: () => onQuery('')),
+              : IconCircleButton(icon: Icons.close, tooltip: '清空搜索', size: 20, onPressed: _clear),
         ),
         Expanded(
           child: ListView(
-            padding: listPagePadding(context, miniPlayerHeight: miniPlayerHeight, miniPlayerVisible: miniPlayerVisible),
+            padding: listPagePadding(context, miniPlayerHeight: widget.miniPlayerHeight, miniPlayerVisible: widget.miniPlayerVisible),
             children: [
-              SectionHeading(title: '全部专辑', count: searching ? filtered.length : catalog.albums.length),
+              SectionHeading(title: '全部专辑', count: searching ? filtered.length : widget.catalog.albums.length),
               if (searching) ...[
-                AlbumGrid(albums: filtered, favoriteIds: favoriteIds, onOpenAlbum: onOpenAlbum, onToggleFavorite: onToggleFavorite),
+                AlbumGrid(albums: filtered, favoriteIds: widget.favoriteIds, onOpenAlbum: widget.onOpenAlbum, onToggleFavorite: widget.onToggleFavorite),
                 if (filtered.isEmpty) Padding(padding: const EdgeInsets.symmetric(vertical: 48), child: Center(child: Text('没有找到匹配的专辑', style: TextStyle(color: palette.mutedStrong)))),
-              ] else if (showGrid)
-                CategoryAlbumSections(albums: catalog.albums, favoriteIds: favoriteIds, onOpenAlbum: onOpenAlbum, onToggleFavorite: onToggleFavorite),
+              ] else if (widget.showGrid)
+                CategoryAlbumSections(albums: widget.catalog.albums, favoriteIds: widget.favoriteIds, onOpenAlbum: widget.onOpenAlbum, onToggleFavorite: widget.onToggleFavorite),
             ],
           ),
         ),
@@ -957,6 +1369,7 @@ class AlbumView extends StatefulWidget {
     required this.api,
     required this.album,
     this.miniPlayerHeight = 0,
+    this.backTooltip = '返回全部专辑',
     required this.onBack,
     required this.onPlay,
     required this.onAddLater,
@@ -967,6 +1380,7 @@ class AlbumView extends StatefulWidget {
   final NioApi api;
   final Album album;
   final double miniPlayerHeight;
+  final String backTooltip;
   final bool favorited;
   final VoidCallback onBack;
   final void Function(Episode episode, List<Episode> queue) onPlay;
@@ -981,6 +1395,7 @@ class _AlbumViewState extends State<AlbumView> {
   final _episodes = <Episode>[];
   final _scroll = ScrollController();
   var _page = 1;
+  int? _retryPage;
   var _hasMore = false;
   var _loading = true;
   Object? _error;
@@ -1005,8 +1420,8 @@ class _AlbumViewState extends State<AlbumView> {
 
   Future<void> _load(int page) async {
     if (page > 1 && _loading) return;
-    _loading = true;
     setState(() {
+      _loading = true;
       _error = null;
       if (page == 1) _episodes.clear();
     });
@@ -1016,6 +1431,7 @@ class _AlbumViewState extends State<AlbumView> {
       setState(() {
         _episodes.addAll(result.episodes);
         _page = page;
+        _retryPage = null;
         _hasMore = result.hasMore;
         _loading = false;
       });
@@ -1026,6 +1442,7 @@ class _AlbumViewState extends State<AlbumView> {
       if (!mounted) return;
       setState(() {
         _error = error;
+        _retryPage = page;
         _loading = false;
       });
     }
@@ -1040,7 +1457,7 @@ class _AlbumViewState extends State<AlbumView> {
     return Column(
       children: [
         TopBar(
-          leading: IconCircleButton(icon: Icons.arrow_back, tooltip: '返回专辑列表', onPressed: widget.onBack),
+          leading: IconCircleButton(icon: Icons.arrow_back, tooltip: widget.backTooltip, onPressed: widget.onBack),
           trailing: SizedBox(
             width: 44,
             child: Center(
@@ -1078,15 +1495,6 @@ class _AlbumViewState extends State<AlbumView> {
                 ],
               ),
               const SizedBox(height: 16),
-              if (_error != null)
-                Row(
-                  children: [
-                    Icon(Icons.error_outline, color: palette.danger),
-                    const SizedBox(width: 8),
-                    const Expanded(child: Text('节目加载失败，请检查网络后重试')),
-                    TextButton.icon(onPressed: () => _load(_page), icon: const Icon(Icons.refresh, size: 16), label: const Text('重新加载')),
-                  ],
-                ),
               if (_loading && _episodes.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 32), child: Center(child: Text('正在加载节目…'))),
               for (final episode in _episodes)
                 EpisodeRow(
@@ -1106,8 +1514,27 @@ class _AlbumViewState extends State<AlbumView> {
                     icon: const Icon(Icons.more_horiz, size: 15),
                   ),
                 ),
-              if (!_loading && _error == null && _episodes.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 48), child: Center(child: Text('这个专辑还没有节目'))),
               if (_loading && _episodes.isNotEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 16), child: Center(child: Text('正在加载下一页…'))),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Row(
+                      children: [
+                        Icon(Icons.error_outline, color: palette.danger),
+                        const SizedBox(width: 8),
+                        const Expanded(child: Text('节目加载失败，请检查网络后重试')),
+                        TextButton.icon(
+                          onPressed: () => _load(_retryPage ?? _page),
+                          icon: const Icon(Icons.refresh, size: 16),
+                          label: const Text('重新加载'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              if (!_loading && _error == null && _episodes.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 48), child: Center(child: Text('这个专辑还没有节目'))),
             ],
           ),
         ),
@@ -1308,16 +1735,35 @@ class AlbumGrid extends StatelessWidget {
 }
 
 class MiniPlayerBar extends StatelessWidget {
-  const MiniPlayerBar({super.key, required this.player, required this.onToggle, required this.onSeek, required this.onOpenQueue});
+  const MiniPlayerBar({
+    super.key,
+    required this.player,
+    required this.onToggle,
+    required this.onSeek,
+    required this.onOpenQueue,
+    this.onStopLive,
+    this.onRetryLive,
+    this.onRetry,
+  });
+
   final RadioPlayer player;
   final VoidCallback onToggle;
   final ValueChanged<Duration> onSeek;
   final VoidCallback onOpenQueue;
+  final VoidCallback? onStopLive;
+  final VoidCallback? onRetryLive;
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
     final palette = NioPalette(Theme.of(context).brightness);
+    final live = player.liveEpisode;
+    if (live != null) return _buildLive(context, palette, live);
     final episode = player.current!;
+    final playable = episode.audioUrl.isNotEmpty;
+    final ended = player.ended;
+    final toggleIcon = player.playing ? Icons.pause : ended ? Icons.replay : Icons.play_arrow;
+    final toggleTooltip = player.playing ? '暂停' : ended ? '重播' : '播放';
     final maxSeconds = player.duration.inSeconds > 0 ? player.duration.inSeconds : (episode.durationMs ~/ 1000);
     final position = player.position.inSeconds.clamp(0, maxSeconds);
     return Material(
@@ -1343,7 +1789,7 @@ class MiniPlayerBar extends StatelessWidget {
                     ],
                   ),
                 ),
-                _roundButton(palette, player.playing ? Icons.pause : Icons.play_arrow, player.playing ? '暂停' : '播放', onToggle),
+                _roundButton(palette, toggleIcon, toggleTooltip, playable ? onToggle : null),
                 const SizedBox(width: 8),
                 _roundButton(palette, Icons.queue_music, '打开播放列表', onOpenQueue),
               ],
@@ -1374,7 +1820,7 @@ class MiniPlayerBar extends StatelessWidget {
                       min: 0,
                       max: maxSeconds == 0 ? 1 : maxSeconds.toDouble(),
                       value: maxSeconds == 0 ? 0 : position.toDouble(),
-                      onChanged: maxSeconds == 0 ? null : (value) => onSeek(Duration(seconds: value.round())),
+                      onChanged: maxSeconds == 0 || !playable ? null : (value) => onSeek(Duration(seconds: value.round())),
                     ),
                   ),
                 ),
@@ -1382,10 +1828,86 @@ class MiniPlayerBar extends StatelessWidget {
               ],
             ),
             if (player.error != null)
-              Row(
-                children: [
-                  Expanded(child: Text(player.error!, style: TextStyle(color: palette.danger, fontSize: 12))),
-                ],
+              Semantics(
+                liveRegion: true,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Row(
+                    children: [
+                      Expanded(child: Text(player.error!, style: TextStyle(color: palette.danger, fontSize: 12))),
+                      TextButton(
+                        onPressed: onRetry ?? player.retry,
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(44, 44),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                        ),
+                        child: const Text('重试'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLive(BuildContext context, NioPalette palette, Episode episode) {
+    final failed = player.liveStatus == LivePlaybackStatus.failed;
+    final statusText = switch (player.liveStatus) {
+      LivePlaybackStatus.connecting => '连接中…',
+      LivePlaybackStatus.failed => '连接失败',
+      LivePlaybackStatus.playing => '正在直播',
+      LivePlaybackStatus.idle => '正在直播',
+    };
+    return Material(
+      color: palette.surface,
+      elevation: 10,
+      shadowColor: const Color(0x1F091C2F),
+      borderRadius: BorderRadius.circular(20),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Artwork(src: episode.albumPic, darkSrc: episode.albumPicDark, width: 48, height: 48),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(episode.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
+                      Text(statusText, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: failed ? palette.danger : palette.muted, fontSize: 12)),
+                    ],
+                  ),
+                ),
+                _roundButton(palette, Icons.stop, '停止直播', onStopLive ?? player.stopLive),
+              ],
+            ),
+            if (failed)
+              Semantics(
+                liveRegion: true,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Row(
+                    children: [
+                      Expanded(child: Text('直播连接失败', style: TextStyle(color: palette.danger, fontSize: 12))),
+                      TextButton(
+                        onPressed: onRetryLive ?? player.retryLive,
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(44, 44),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                        ),
+                        child: const Text('重试'),
+                      ),
+                    ],
+                  ),
+                ),
               ),
           ],
         ),
@@ -1410,7 +1932,7 @@ class MiniPlayerBar extends StatelessWidget {
     );
   }
 
-  Widget _roundButton(NioPalette palette, IconData icon, String tooltip, VoidCallback onPressed) {
+  Widget _roundButton(NioPalette palette, IconData icon, String tooltip, VoidCallback? onPressed) {
     return Material(
       color: palette.surfaceSoft,
       shape: const CircleBorder(),
@@ -1550,7 +2072,7 @@ class _QueueSheetState extends State<QueueSheet> {
                       },
                       itemBuilder: (context) => [
                         for (final minutes in [15, 30, 45, 60]) PopupMenuItem(value: '$minutes', child: Text('$minutes 分钟')),
-                        if (!isLoopingEpisode(player.current))
+                        if (!isLoopingEpisode(player.current) && player.liveEpisode == null)
                           const PopupMenuItem(value: 'end', child: Text('本集结束')),
                         if (sleepLabel != null) const PopupMenuItem(value: 'off', child: Text('关闭定时')),
                       ],
@@ -1617,31 +2139,39 @@ class _QueueSheetState extends State<QueueSheet> {
 
   Widget _queueRow(BuildContext context, Episode episode, {required bool active, required String tab}) {
     final palette = NioPalette(Theme.of(context).brightness);
-    final Widget? trailing = active
-        ? Icon(Icons.music_note, size: 18, color: palette.tealDark)
-        : tab == 'queue'
-            ? PopupMenuButton<String>(
+    final Widget? trailing = tab == 'queue'
+        ? Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (active) ...[
+                Icon(Icons.music_note, size: 18, color: palette.tealDark),
+                const SizedBox(width: 4),
+              ],
+              PopupMenuButton<String>(
                 tooltip: '管理 ${episode.title}',
                 icon: Icon(Icons.more_horiz, size: 20, color: palette.ink),
                 onSelected: (value) {
                   if (value == 'next') widget.onPlayNext(episode);
                   if (value == 'remove') widget.onRemove(episode.id);
                 },
-                itemBuilder: (context) => const [
-                  PopupMenuItem(value: 'next', child: Text('下一首播放')),
-                  PopupMenuItem(value: 'remove', child: Text('移出列表')),
+                itemBuilder: (context) => [
+                  // The current episode is already playing; it cannot be moved next.
+                  PopupMenuItem(value: 'next', enabled: !active, child: const Text('下一首播放')),
+                  const PopupMenuItem(value: 'remove', child: Text('移出列表')),
                 ],
+              ),
+            ],
+          )
+        : tab == 'later'
+            ? IconButton(
+                tooltip: '移出稍后播放',
+                onPressed: () {
+                  setState(() => _later.removeWhere((item) => item.id == episode.id));
+                  widget.onRemoveLater(episode.id);
+                },
+                icon: Icon(Icons.delete_outline, size: 20, color: palette.ink),
               )
-            : tab == 'later'
-                ? IconButton(
-                    tooltip: '移出稍后播放',
-                    onPressed: () {
-                      setState(() => _later.removeWhere((item) => item.id == episode.id));
-                      widget.onRemoveLater(episode.id);
-                    },
-                    icon: Icon(Icons.delete_outline, size: 20, color: palette.ink),
-                  )
-                : null;
+            : null;
     return Container(
       constraints: const BoxConstraints(minHeight: 92),
       padding: const EdgeInsets.symmetric(vertical: 12),

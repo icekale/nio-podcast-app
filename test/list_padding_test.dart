@@ -142,6 +142,9 @@ void main() {
 
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
+    expect(find.byType(AlbumsScreen), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
     expect(find.text('今日推荐'), findsOneWidget);
 
     await tester.tap(find.byTooltip('专辑收藏'));

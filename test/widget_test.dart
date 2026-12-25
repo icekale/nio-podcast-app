@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 import 'package:nio_radio/api.dart';
 import 'package:nio_radio/main.dart';
 import 'package:nio_radio/player.dart';
+import 'package:nio_radio/screens.dart';
 import 'package:nio_radio/theme.dart';
 import 'package:nio_radio/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -144,6 +145,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('搜索专辑'), findsOneWidget);
 
+    // Back from search returns to the albums screen on the stack, then home.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(AlbumsScreen), findsOneWidget);
+    expect(find.text('搜索专辑'), findsNothing);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('今日推荐'), findsOneWidget);
@@ -217,20 +223,20 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 80));
     expect(find.text('资讯热点'), findsOneWidget);
-    expect(tester.getTopLeft(find.byTooltip('返回专辑列表')).dx, greaterThan(8));
+    expect(tester.getTopLeft(find.byTooltip('返回全部专辑')).dx, greaterThan(8));
     await tester.pumpAndSettle();
     expect(find.text('加载更多'), findsNothing);
     expect(find.text('专辑节目1'), findsOneWidget);
     await tester.fling(find.byType(ListView).last, const Offset(0, -4000), 3000);
     await tester.pumpAndSettle();
     expect(find.text('专辑节目35'), findsOneWidget);
-    await tester.tap(find.byTooltip('返回专辑列表'));
+    await tester.tap(find.byTooltip('返回全部专辑'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 80));
     expect(find.text('资讯热点'), findsOneWidget);
-    expect(tester.getTopLeft(find.byTooltip('返回专辑列表')).dx, greaterThan(8));
+    expect(tester.getTopLeft(find.byTooltip('返回全部专辑')).dx, greaterThan(8));
     await tester.pumpAndSettle();
-    expect(find.byTooltip('返回专辑列表'), findsNothing);
+    expect(find.byTooltip('返回全部专辑'), findsNothing);
     expect(find.text('资讯热点'), findsOneWidget);
   });
 

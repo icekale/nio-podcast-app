@@ -300,63 +300,102 @@ class EpisodeRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = NioPalette(Theme.of(context).brightness);
-    return Container(
-      constraints: const BoxConstraints(minHeight: 92),
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: palette.line))),
-      child: Row(
-        children: [
-          Expanded(
-            child: InkWell(
-              onTap: onPlay,
-              child: Row(
-                children: [
-                  Artwork(src: episode.albumPic, darkSrc: episode.albumPicDark, width: 68, height: 68),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          episode.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 16,
-                            height: 1.35,
-                            color: active ? palette.tealDark : palette.ink,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        DefaultTextStyle(
-                          style: TextStyle(color: palette.muted, fontSize: 12.5, height: 1.25),
-                          child: Wrap(
-                            spacing: 6,
-                            runSpacing: 4,
-                            crossAxisAlignment: WrapCrossAlignment.center,
+    final live = episode.isLive;
+    final disabled = live && episode.audioUrl.isEmpty;
+    return Opacity(
+      opacity: disabled ? 0.45 : 1,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 92),
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        decoration: BoxDecoration(border: Border(bottom: BorderSide(color: palette.line))),
+        child: Row(
+          children: [
+            Expanded(
+              child: InkWell(
+                onTap: disabled ? null : onPlay,
+                child: Row(
+                  children: [
+                    Artwork(src: episode.albumPic, darkSrc: episode.albumPicDark, width: 68, height: 68),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(episode.albumName.isEmpty ? 'NIO Radio' : episode.albumName),
-                              Text('|', style: TextStyle(color: palette.line)),
-                              Icon(Icons.schedule, size: 14, color: palette.muted),
-                              Text(formatDuration(episode.durationMs)),
-                              if (episode.onlineTime > 0) ...[
-                                Text('|', style: TextStyle(color: palette.line)),
-                                Text(formatDate(episode.onlineTime)),
+                              if (live) ...[
+                                Container(
+                                  key: const Key('live-badge'),
+                                  padding: const EdgeInsets.symmetric(horizontal: 5.1, vertical: 1.6),
+                                  decoration: BoxDecoration(
+                                    color: palette.danger,
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Text(
+                                    'LIVE',
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    style: TextStyle(
+                                      fontSize: 10.88,
+                                      height: 1.15,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 0.44,
+                                      color: palette.surface,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 7),
                               ],
-                              if (progress > 0)
-                                Text('已听${progress.round()}%', style: TextStyle(color: palette.tealDark)),
+                              Expanded(
+                                child: Text(
+                                  episode.title,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    height: 1.35,
+                                    color: active ? palette.tealDark : palette.ink,
+                                  ),
+                                ),
+                              ),
                             ],
                           ),
-                        ),
-                      ],
+                          const SizedBox(height: 8),
+                          DefaultTextStyle(
+                            style: TextStyle(color: palette.muted, fontSize: 12.5, height: 1.25),
+                            child: Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(episode.albumName.isEmpty ? 'NIO Radio' : episode.albumName),
+                                if (live) ...[
+                                  if (episode.audioUrl.isEmpty) const Text('暂无音源'),
+                                ] else ...[
+                                  Text('|', style: TextStyle(color: palette.line)),
+                                  Icon(Icons.schedule, size: 14, color: palette.muted),
+                                  Text(formatDuration(episode.durationMs)),
+                                  if (episode.onlineTime > 0) ...[
+                                    Text('|', style: TextStyle(color: palette.line)),
+                                    Text(formatDate(episode.onlineTime)),
+                                  ],
+                                  if (progress > 0)
+                                    Text('已听${progress.round()}%', style: TextStyle(color: palette.tealDark)),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
-          ?action,
-        ],
+            ?action,
+          ],
+        ),
       ),
     );
   }
@@ -467,10 +506,20 @@ class AlbumRow extends StatelessWidget {
 }
 
 class SearchField extends StatefulWidget {
-  const SearchField({super.key, required this.value, required this.onChanged, this.hint = '搜索专辑'});
+  const SearchField({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    this.onSubmitted,
+    this.hint = '搜索专辑',
+    this.autofocus = true,
+  });
+
   final String value;
   final ValueChanged<String> onChanged;
+  final ValueChanged<String>? onSubmitted;
   final String hint;
+  final bool autofocus;
 
   @override
   State<SearchField> createState() => _SearchFieldState();
@@ -520,6 +569,12 @@ class _SearchFieldState extends State<SearchField> {
             child: TextField(
               controller: _controller,
               onChanged: widget.onChanged,
+              textInputAction: TextInputAction.search,
+              autofocus: widget.autofocus,
+              onSubmitted: (value) {
+                widget.onSubmitted?.call(value);
+                FocusManager.instance.primaryFocus?.unfocus();
+              },
               decoration: InputDecoration(
                 hintText: widget.hint,
                 isDense: true,
