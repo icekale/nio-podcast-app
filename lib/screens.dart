@@ -71,9 +71,9 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
   final _navTick = ValueNotifier(0);
   final _coverTick = ValueNotifier(0);
   double _miniPlayerHeight = 0;
-  static const double _miniCollapseDistance = 48;
-  var _miniCollapsed = false;
-  var _miniCollapseTravel = 0.0;
+  static const double _miniHideDistance = 48;
+  var _miniHidden = false;
+  var _miniHideTravel = 0.0;
   var _miniFocusWithin = false;
   int? _miniEpisodeId;
 
@@ -92,7 +92,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     _lifecycle = AppLifecycleListener(onPause: _persistPlayback, onResume: _handleResume);
     _miniEpisodeId = widget.player.current?.id;
     widget.player.addListener(_persistPlayback);
-    widget.player.addListener(_syncMiniCollapse);
+    widget.player.addListener(_syncMiniHide);
     unawaited(_start());
     _daytimeTimer = Timer.periodic(daytimeRefreshInterval, (_) => unawaited(_refreshDaytime()));
   }
@@ -119,7 +119,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     _sleep?.cancel();
     _daytimeTimer?.cancel();
     widget.player.removeListener(_persistPlayback);
-    widget.player.removeListener(_syncMiniCollapse);
+    widget.player.removeListener(_syncMiniHide);
     _lifecycle?.dispose();
     super.dispose();
   }
@@ -355,7 +355,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
       if (_pageSlide.isDismissed) _pageSlide.forward();
       _coverSlide.forward();
       _syncFavoritesWatermark(previous, _screen);
-      setState(_resetMiniCollapse);
+      setState(_resetMiniHide);
       return;
     }
     if (previous == screen) return;
@@ -365,7 +365,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     _syncFavoritesWatermark(previous, _screen);
     _navTick.value++;
     if (fromHome) _pageSlide.forward();
-    setState(_resetMiniCollapse);
+    setState(_resetMiniHide);
   }
 
   void _back() {
@@ -381,7 +381,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
         _stack.removeLast();
         _album = null;
         _coverTick.value++;
-        setState(_resetMiniCollapse);
+        setState(_resetMiniHide);
       });
       return;
     }
@@ -396,7 +396,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
         if (_stack.length < 2 || _stack.last != previous) return;
         _stack.removeLast();
         _navTick.value++;
-        setState(_resetMiniCollapse);
+        setState(_resetMiniHide);
       });
       return;
     }
@@ -405,7 +405,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     _stack.removeLast();
     _syncFavoritesWatermark(previous, target);
     _navTick.value++;
-    setState(_resetMiniCollapse);
+    setState(_resetMiniHide);
   }
 
   // 对齐 web App.jsx：进收藏页立刻把水位落盘，离开时才推进内存水位以清角标。
@@ -607,25 +607,25 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     setState(() => _miniPlayerHeight = height);
   }
 
-  void _resetMiniCollapse() {
-    _miniCollapsed = false;
-    _miniCollapseTravel = 0;
+  void _resetMiniHide() {
+    _miniHidden = false;
+    _miniHideTravel = 0;
   }
 
-  void _syncMiniCollapse() {
+  void _syncMiniHide() {
     final player = widget.player;
     final episodeId = player.current?.id;
-    final blocked = player.liveEpisode != null || player.error != null;
+    final blocked = player.error != null || player.liveFailed;
     final episodeChanged = episodeId != _miniEpisodeId;
     _miniEpisodeId = episodeId;
-    if (!episodeChanged && !(blocked && _miniCollapsed)) return;
+    if (!episodeChanged && !(blocked && _miniHidden)) return;
     if (!mounted) return;
-    setState(_resetMiniCollapse);
+    setState(_resetMiniHide);
   }
 
   void _onMiniPlayerFocusChange(bool hasFocus) {
     _miniFocusWithin = hasFocus;
-    if (hasFocus && _miniCollapsed && mounted) setState(_resetMiniCollapse);
+    if (hasFocus && _miniHidden && mounted) setState(_resetMiniHide);
   }
 
   bool _onBodyScroll(ScrollNotification notification) {
@@ -634,16 +634,16 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     final delta = notification.scrollDelta;
     if (delta == null || delta == 0) return false;
     final player = widget.player;
-    final blocked = player.liveEpisode != null || player.error != null || _miniFocusWithin;
+    final blocked = player.error != null || player.liveFailed || _miniFocusWithin;
     final atTop = notification.metrics.pixels <= notification.metrics.minScrollExtent;
     if (delta < 0 || atTop || blocked) {
-      _miniCollapseTravel = 0;
-      if (_miniCollapsed) setState(() => _miniCollapsed = false);
+      _miniHideTravel = 0;
+      if (_miniHidden) setState(() => _miniHidden = false);
       return false;
     }
-    if (_miniCollapsed) return false;
-    _miniCollapseTravel += delta;
-    if (_miniCollapseTravel >= _miniCollapseDistance) setState(() => _miniCollapsed = true);
+    if (_miniHidden) return false;
+    _miniHideTravel += delta;
+    if (_miniHideTravel >= _miniHideDistance) setState(() => _miniHidden = true);
     return false;
   }
 
@@ -687,36 +687,53 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
                 listenable: widget.player,
                 builder: (context, _) {
                   final show = !_loading && (widget.player.current != null || widget.player.liveEpisode != null) && !hideMiniPlayer;
-                  final collapsed = _miniCollapsed && widget.player.liveEpisode == null && widget.player.error == null;
-                  return AnimatedSwitcher(
-                    duration: miniMotion,
-                    switchInCurve: Curves.easeOutCubic,
-                    switchOutCurve: Curves.easeInCubic,
-                    transitionBuilder: (child, animation) {
-                      return SlideTransition(
-                        position: Tween<Offset>(
-                          begin: reduceMotion ? Offset.zero : const Offset(0, 0.35),
-                          end: Offset.zero,
-                        ).animate(animation),
-                        child: FadeTransition(opacity: animation, child: child),
-                      );
-                    },
-                    child: show
-                        ? _MeasureSize(
-                            key: const ValueKey('mini'),
-                            onChange: _onMiniPlayerSize,
-                            child: MiniPlayerBar(
-                              player: widget.player,
-                              collapsed: collapsed,
-                              onToggle: widget.player.toggle,
-                              onSeek: widget.player.seek,
-                              onOpenQueue: _openQueue,
-                              onStopLive: widget.player.stopLive,
-                              onRetryLive: widget.player.retryLive,
-                              onRetry: widget.player.retry,
+                  final hidden = _miniHidden && show;
+                  return IgnorePointer(
+                    ignoring: hidden,
+                    child: AnimatedSlide(
+                      offset: hidden ? const Offset(0, 1.4) : Offset.zero,
+                      duration: miniMotion,
+                      curve: Curves.easeOutCubic,
+                      child: AnimatedOpacity(
+                        opacity: hidden ? 0 : 1,
+                        duration: miniMotion,
+                        child: ExcludeSemantics(
+                          excluding: hidden,
+                          child: ExcludeFocus(
+                            excluding: hidden,
+                            child: AnimatedSwitcher(
+                              duration: miniMotion,
+                              switchInCurve: Curves.easeOutCubic,
+                              switchOutCurve: Curves.easeInCubic,
+                              transitionBuilder: (child, animation) {
+                                return SlideTransition(
+                                  position: Tween<Offset>(
+                                    begin: reduceMotion ? Offset.zero : const Offset(0, 0.35),
+                                    end: Offset.zero,
+                                  ).animate(animation),
+                                  child: FadeTransition(opacity: animation, child: child),
+                                );
+                              },
+                              child: show
+                                  ? _MeasureSize(
+                                      key: const ValueKey('mini'),
+                                      onChange: _onMiniPlayerSize,
+                                      child: MiniPlayerBar(
+                                        player: widget.player,
+                                        onToggle: widget.player.toggle,
+                                        onSeek: widget.player.seek,
+                                        onOpenQueue: _openQueue,
+                                        onStopLive: widget.player.stopLive,
+                                        onRetryLive: widget.player.retryLive,
+                                        onRetry: widget.player.retry,
+                                      ),
+                                    )
+                                  : const SizedBox.shrink(key: ValueKey('mini-off')),
                             ),
-                          )
-                        : const SizedBox.shrink(key: ValueKey('mini-off')),
+                          ),
+                        ),
+                      ),
+                    ),
                   );
                 },
                 ),
@@ -1792,11 +1809,9 @@ class MiniPlayerBar extends StatelessWidget {
     this.onStopLive,
     this.onRetryLive,
     this.onRetry,
-    this.collapsed = false,
   });
 
   final RadioPlayer player;
-  final bool collapsed;
   final VoidCallback onToggle;
   final ValueChanged<Duration> onSeek;
   final VoidCallback onOpenQueue;
@@ -1816,14 +1831,13 @@ class MiniPlayerBar extends StatelessWidget {
     final toggleTooltip = player.playing ? '暂停' : ended ? '重播' : '播放';
     final maxSeconds = player.duration.inSeconds > 0 ? player.duration.inSeconds : (episode.durationMs ~/ 1000);
     final position = player.position.inSeconds.clamp(0, maxSeconds);
-    final condensed = collapsed && player.error == null;
     return Material(
       color: palette.surface,
       elevation: 10,
       shadowColor: const Color(0x1F091C2F),
       borderRadius: BorderRadius.circular(20),
       child: Padding(
-        padding: EdgeInsets.fromLTRB(16, condensed ? 8 : 12, 16, condensed ? 8 : 12),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1841,13 +1855,10 @@ class MiniPlayerBar extends StatelessWidget {
                   ),
                 ),
                 _roundButton(palette, toggleIcon, toggleTooltip, playable ? onToggle : null),
-                if (!condensed) ...[
-                  const SizedBox(width: 8),
-                  _roundButton(palette, Icons.queue_music, '打开播放列表', onOpenQueue),
-                ],
+                const SizedBox(width: 8),
+                _roundButton(palette, Icons.queue_music, '打开播放列表', onOpenQueue),
               ],
             ),
-            if (!condensed) ...[
             const SizedBox(height: 8),
             Row(
               children: [
@@ -1881,7 +1892,6 @@ class MiniPlayerBar extends StatelessWidget {
                 _timeLabel(palette, formatClock(maxSeconds), alignEnd: false),
               ],
             ),
-            ],
             if (player.error != null)
               Semantics(
                 liveRegion: true,
