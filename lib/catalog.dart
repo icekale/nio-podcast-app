@@ -71,14 +71,31 @@ List<Album> sortAlbumsByLatest(List<Album> albums) {
   return next;
 }
 
-/// 已收藏专辑里，在上次查看收藏页之后有新节目的那些。
-/// 没有水位（首次使用，seenAt <= 0）时返回空，避免一上来就把所有收藏标成「有更新」。
-List<Album> selectUpdatedAlbums(List<Album> albums, [List<int> favoriteIds = const [], int seenAt = 0]) {
-  if (seenAt <= 0) return const [];
+List<Episode> prioritizeCities(List<Episode> recordings, List<Album> albums, Set<int> cities, int now) {
+  if (cities.isEmpty) return recordings;
+  final today = beijingDayKey(now);
+  final local = <int, Episode>{};
+  for (final album in albums) {
+    final item = album.latestEpisode;
+    if (cities.contains(album.id) && item != null && item.audioUrl.isNotEmpty && beijingDayKey(item.onlineTime) == today) {
+      local[item.id] = item;
+    }
+  }
+  final rest = recordings.where((item) => !local.containsKey(item.id));
+  return [
+    ...local.values,
+    ...rest.where((e) => cities.contains(e.albumId)),
+    ...rest.where((e) => !cities.contains(e.albumId)),
+  ];
+}
+
+/// The legacy shared watermark is the fallback for albums without a read time.
+List<Album> selectUpdatedAlbums(List<Album> albums, [List<int> favoriteIds = const [], int seenAt = 0, Map<int,int> readTimes = const {}]) {
   final favorites = favoriteIds.toSet();
   return sortAlbumsByLatest([
     for (final album in albums)
-      if (favorites.contains(album.id) && (album.latestEpisode?.onlineTime ?? 0) > seenAt) album,
+      if (favorites.contains(album.id) && (readTimes[album.id] ?? seenAt) > 0 &&
+          (album.latestEpisode?.onlineTime ?? 0) > (readTimes[album.id] ?? seenAt)) album,
   ]);
 }
 

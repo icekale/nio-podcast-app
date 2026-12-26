@@ -327,16 +327,19 @@ void main() {
     expect(find.text('有更新'), findsOneWidget);
     expect(find.text('资讯充电站'), findsWidgets);
     final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getInt('albums_seen_at'), greaterThan(seenAt));
+    expect(prefs.getInt('read.5'), seenAt);
     expect(find.byKey(const Key('favorites-update-dot')), findsNothing);
 
     await tester.tap(find.byTooltip('返回主页'));
     await tester.pumpAndSettle();
     expect(find.text('今日推荐'), findsOneWidget);
-    expect(find.byKey(const Key('favorites-update-dot')), findsNothing);
+    expect(find.byKey(const Key('favorites-update-dot')), findsOneWidget);
 
     await tester.tap(find.byTooltip('专辑收藏'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('全部标为已读'));
+    await tester.pumpAndSettle();
+    expect(prefs.getInt('read.5'), nowMs);
     expect(find.text('有更新'), findsNothing);
     expect(find.text('资讯充电站'), findsWidgets);
   });
