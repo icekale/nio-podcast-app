@@ -16,6 +16,7 @@ const _topicPriority = ['car', 'kids', 'audio', 'news', 'business', 'culture', '
 final _pinnedAlbumIds = <int>[5, 23, customWhiteNoiseAlbumId];
 const _boostedAlbumIds = [35, 584];
 final _cityChannel = RegExp(r'城市资讯|城市频道|天气预报');
+bool isCityChannel(String name) => _cityChannel.hasMatch(name);
 
 const _manualAlbumIds = <int, String>{
   799: 'news', 800: 'news', 30: 'news', 5: 'news', 23: 'news', 507: 'news', 356: 'news', 663: 'news', 107: 'news',
@@ -115,7 +116,7 @@ List<Album> sortAlbumsForDirectory(List<Album> albums, List<int> favoriteIds) {
       pinned.add(album);
     } else if (_boostedAlbumIds.contains(album.id)) {
       boosted.add(album);
-    } else if (_cityChannel.hasMatch(album.name)) {
+    } else if (isCityChannel(album.name)) {
       city.add(album);
     } else {
       rest.add(album);

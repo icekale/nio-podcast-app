@@ -58,6 +58,7 @@ class EpisodeLibrary extends ChangeNotifier {
   final saved = <Episode>[];
   final _progress = <int, EpisodeProgress>{};
   double speed = 1;
+  int completionRevision = 0;
   EpisodeProgress? progress(int id) => _progress[id];
   bool contains(int id) => saved.any((e) => e.id == id);
 
@@ -136,6 +137,7 @@ class EpisodeLibrary extends ChangeNotifier {
         old?.position == position &&
         old?.duration == length)
       return;
+    if ((old?.done ?? false) != done) completionRevision++;
     _progress[episode.id] = EpisodeProgress(position, length, done: done);
     unawaited(
       _prefs?.setString(
