@@ -18,6 +18,7 @@ import 'covers.dart';
 import 'format.dart';
 import 'player.dart';
 import 'library.dart';
+import 'listening_report.dart';
 import 'store.dart';
 import 'launch_splash.dart';
 import 'theme.dart';
@@ -560,6 +561,35 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     return _play(episode, _home!.recordings);
   }
 
+  void _showReport() {
+    final prefs = _prefs;
+    if (prefs == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('本机收听记录不可用')));
+      return;
+    }
+    showModalBottomSheet<void>(
+      context: context, isScrollControlled: true, useSafeArea: true, showDragHandle: true,
+      builder: (_) => ListeningReportSheet(prefs: prefs, library: widget.player.library),
+    );
+  }
+
+  void _showOnThisDay() {
+    final today = beijingTime(DateTime.now().millisecondsSinceEpoch);
+    showModalBottomSheet<void>(
+      context: context, isScrollControlled: true, useSafeArea: true, showDragHandle: true,
+      builder: (sheet) => LibraryScope(
+        notifier: widget.player.library,
+        child: SafeArea(child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
+          child: EpisodeSearch(index: _episodeIndex, onThisDay: today, onPlay: (episode, queue) {
+            Navigator.pop(sheet);
+            _play(episode, queue);
+          }),
+        )),
+      ),
+    );
+  }
+
   void _toggleFavorite(int albumId) {
     setState(() {
       if (_favoriteIds.contains(albumId)) {
@@ -870,6 +900,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
           child: SizedBox.expand(
           child: HomeScreen(
             home: _home!,
+            onThisDay: _showOnThisDay,
             onSwitchRadio: () => _changeRadio(_radio.copyWith(enabled: !_radio.enabled)),
             options: Column(children: [
               if (_radio.enabled) RadioOptions(preferences: _radio, seconds: _home!.estimatedSeconds!, onChange: _changeRadio),
@@ -1012,6 +1043,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     if (screen == AppScreen.favorites) {
       final updates = _updates;
       return FavoritesView(
+        onReport: _showReport,
         onPlayEpisode: (episode) => _play(episode, widget.player.library.saved),
         catalog: catalog,
         favoriteIds: _favoriteIds,
@@ -1148,6 +1180,7 @@ class HomeScreen extends StatefulWidget {
     required this.home,
     this.options,
     this.onSwitchRadio,
+    this.onThisDay,
     required this.player,
     this.miniPlayerHeight = 0,
     required this.stale,
@@ -1165,6 +1198,7 @@ class HomeScreen extends StatefulWidget {
   final HomeSelection home;
   final Widget? options;
   final VoidCallback? onSwitchRadio;
+  final VoidCallback? onThisDay;
   final RadioPlayer player;
   final double miniPlayerHeight;
   final bool stale;
@@ -1301,7 +1335,7 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Container(
               key: _recKey,
               color: palette.aqua,
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 18),
               child: Column(
                 children: [
                   Row(children: [
@@ -1351,7 +1385,14 @@ class _HomeScreenState extends State<HomeScreen> {
             sliver: SliverList(
               delegate: SliverChildListDelegate([
                 ?widget.options,
-                SectionHeading(title: widget.home.heading, count: widget.home.episodes.length),
+                Wrap(alignment: WrapAlignment.spaceBetween, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                  SectionHeading(title: widget.home.heading, count: widget.home.episodes.length),
+                  if (widget.onThisDay != null)
+                    TextButton.icon(
+                      style: TextButton.styleFrom(minimumSize: const Size(44, 44), tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+                      onPressed: widget.onThisDay, icon: const Icon(Icons.history, size: 18), label: const Text('那年今日'),
+                    ),
+                ]),
                 if (episodes.isEmpty)
                   Padding(padding: const EdgeInsets.symmetric(vertical: 48), child: Center(child: Text('暂无可播放的节目', style: TextStyle(color: palette.mutedStrong))))
                 else
@@ -1769,6 +1810,7 @@ class FavoritesView extends StatelessWidget {
     required this.favoriteIds,
     required this.updatedAlbums,
     this.onPlayEpisode,
+    this.onReport,
     this.updates,
     this.miniPlayerHeight = 0,
     required this.onBack,
@@ -1782,6 +1824,7 @@ class FavoritesView extends StatelessWidget {
   final List<Album> updatedAlbums;
   final ValueChanged<Episode>? onPlayEpisode;
   final Widget? updates;
+  final VoidCallback? onReport;
   final double miniPlayerHeight;
   final VoidCallback onBack;
   final VoidCallback onBrowse;
@@ -1797,6 +1840,7 @@ class FavoritesView extends StatelessWidget {
       children: [
         TopBar(
           leading: IconCircleButton(icon: Icons.arrow_back, tooltip: '返回主页', onPressed: onBack),
+          trailing: onReport == null ? null : TextButton(onPressed: onReport, child: const Text('收听统计')),
           title: const Text('专辑收藏', maxLines: 1, softWrap: false, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
         ),
         Expanded(

@@ -295,6 +295,7 @@ class EpisodeRow extends StatelessWidget {
     required this.onPlay,
     this.active = false,
     this.progress = 0,
+    this.dateLabel,
     this.action,
   });
 
@@ -302,6 +303,7 @@ class EpisodeRow extends StatelessWidget {
   final VoidCallback onPlay;
   final bool active;
   final double progress;
+  final String? dateLabel;
   final Widget? action;
 
   @override
@@ -392,7 +394,7 @@ class EpisodeRow extends StatelessWidget {
                                   Text(formatDuration(episode.durationMs)),
                                   if (episode.onlineTime > 0) ...[
                                     Text('|', style: TextStyle(color: palette.line)),
-                                    Text(formatDate(episode.onlineTime)),
+                                    Text(dateLabel ?? formatDate(episode.onlineTime)),
                                   ],
                                   if (progress > 0 || entry != null)
                                     Text(entry?.done == true || progress <= 0 ? entry!.label : '已听${progress.round()}%',
@@ -626,6 +628,7 @@ class SectionHeading extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Row(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.baseline,
         textBaseline: TextBaseline.alphabetic,
         children: [
