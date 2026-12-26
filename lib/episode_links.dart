@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'api.dart';
 import 'episode_index.dart';
 import 'format.dart';
+import 'library.dart';
 import 'platform_actions.dart';
 import 'widgets.dart';
 
@@ -99,15 +100,30 @@ class _SharedEpisodeState extends State<SharedEpisode> {
   );
 }
 
+bool publishedOnThisDay(Episode episode, DateTime today) {
+  if (episode.onlineTime <= 0 ||
+      episode.audioUrl.isEmpty ||
+      episode.isLive ||
+      episode.isUpcoming) {
+    return false;
+  }
+  final published = beijingTime(episode.onlineTime);
+  return published.year < today.year &&
+      published.month == today.month &&
+      published.day == today.day;
+}
+
 class EpisodeSearch extends StatefulWidget {
   const EpisodeSearch({
     super.key,
     required this.index,
-    required this.query,
+    this.query = '',
+    this.onThisDay,
     required this.onPlay,
   });
   final EpisodeIndex index;
   final String query;
+  final DateTime? onThisDay;
   final void Function(Episode, List<Episode>) onPlay;
   @override
   State<EpisodeSearch> createState() => _EpisodeSearchState();
@@ -119,23 +135,34 @@ class _EpisodeSearchState extends State<EpisodeSearch> {
   List<Episode>? _source;
   List<Episode> _matches = [];
   String _query = '';
-  int _limit = 30;
+  int get _pageSize => widget.onThisDay == null ? 30 : 8;
+  int _limit = 0;
+  DateTime? _date;
   @override
   Widget build(BuildContext context) => FutureBuilder<IndexResult>(
     future: _result,
     builder: (context, snapshot) {
       final data = snapshot.data;
+      if (snapshot.hasError) {
+        return TextButton(
+          onPressed: () => setState(() => _result = _load()),
+          child: const Text('历史节目加载失败，重试'),
+        );
+      }
       if (data == null) return const Text('正在加载节目索引…');
-      if (_source != data.episodes || widget.query != _query) {
-        _limit = 30;
+      final day = widget.onThisDay;
+      if (_source != data.episodes || widget.query != _query || _date != day) {
+        _limit = _pageSize;
+        _date = day;
         _source = data.episodes;
         _query = widget.query;
         _matches = data.episodes
             .where(
-              (e) =>
-                  e.title.toLowerCase().contains(_query) ||
-                  e.albumName.toLowerCase().contains(_query) ||
-                  e.host.toLowerCase().contains(_query),
+              (e) => day != null
+                  ? publishedOnThisDay(e, day)
+                  : e.title.toLowerCase().contains(_query) ||
+                        e.albumName.toLowerCase().contains(_query) ||
+                        e.host.toLowerCase().contains(_query),
             )
             .toList();
       }
@@ -148,17 +175,27 @@ class _EpisodeSearchState extends State<EpisodeSearch> {
               onPressed: () => setState(() => _result = _load()),
               child: const Text('部分节目加载失败，重试'),
             ),
-          SectionHeading(title: '历史节目', count: _matches.length),
-          if (_matches.isEmpty) const Text('没有找到匹配的节目'),
+          SectionHeading(
+            title: day == null ? '历史节目' : '那年今日',
+            count: _matches.length,
+          ),
+          if (_matches.isEmpty && !data.partial)
+            Text(day == null ? '没有找到匹配的节目' : '往年今天没有收录节目'),
           for (final episode in visible)
             EpisodeRow(
               episode: episode,
+              dateLabel: day == null
+                  ? null
+                  : beijingTime(episode.onlineTime)
+                        .toIso8601String()
+                        .split('T')
+                        .first,
               onPlay: () => widget.onPlay(episode, visible),
             ),
           if (_limit < _matches.length)
             TextButton(
-              onPressed: () => setState(() => _limit += 30),
-              child: const Text('加载更多节目'),
+              onPressed: () => setState(() => _limit += _pageSize),
+              child: Text(day == null ? '加载更多节目' : '更多往年节目'),
             ),
         ],
       );

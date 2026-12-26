@@ -261,6 +261,11 @@ void main() {
     expect(opacity.opacity, 0.45);
     final ink = tester.widget<InkWell>(find.descendant(of: noAudioRow, matching: find.byType(InkWell)));
     expect(ink.onTap, isNull);
+    await Scrollable.ensureVisible(
+      tester.element(find.text('暂无音源现场')),
+      alignment: 0.75,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('暂无音源现场'));
     await tester.pumpAndSettle();
     expect(player.liveEpisode, isNull);

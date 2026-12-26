@@ -177,6 +177,8 @@ class EpisodeLibrary extends ChangeNotifier {
       record(_listening!, DateTime.now().millisecondsSinceEpoch, elapsed);
   }
 
+  final listeningRevision = ValueNotifier(0);
+
   void record(Episode episode, int end, int elapsed) {
     final prefs = _prefs;
     if (prefs == null) return;
@@ -207,11 +209,13 @@ class EpisodeLibrary extends ChangeNotifier {
       );
       cursor = until;
     }
+    listeningRevision.value++;
   }
 
   @override
   void dispose() {
     listenTo(null);
+    listeningRevision.dispose();
     super.dispose();
   }
 }
