@@ -7,6 +7,13 @@ import 'api.dart';
 import 'covers.dart';
 import 'format.dart';
 import 'theme.dart';
+import 'library.dart';
+import 'platform_actions.dart';
+
+class LibraryScope extends InheritedNotifier<EpisodeLibrary> {
+  const LibraryScope({super.key, required super.notifier, required super.child});
+  static EpisodeLibrary? of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<LibraryScope>()?.notifier;
+}
 
 class Artwork extends StatefulWidget {
   const Artwork({super.key, required this.src, this.darkSrc = '', this.width, this.height, this.radius = 8});
@@ -301,6 +308,10 @@ class EpisodeRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = NioPalette(Theme.of(context).brightness);
     final live = episode.isLive;
+    final library = LibraryScope.of(context);
+    final saved = library?.contains(episode.id) == true;
+    final entry = library?.progress(episode.id);
+    final upcoming = episode.isUpcoming;
     final disabled = live && episode.audioUrl.isEmpty;
     return Opacity(
       opacity: disabled ? 0.45 : 1,
@@ -312,7 +323,7 @@ class EpisodeRow extends StatelessWidget {
           children: [
             Expanded(
               child: InkWell(
-                onTap: disabled ? null : onPlay,
+                onTap: disabled ? null : upcoming ? () => addReminder(context, episode) : onPlay,
                 child: Row(
                   children: [
                     Artwork(src: episode.albumPic, darkSrc: episode.albumPicDark, width: 68, height: 68),
@@ -370,7 +381,10 @@ class EpisodeRow extends StatelessWidget {
                               crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 Text(episode.albumName.isEmpty ? 'NIO Radio' : episode.albumName),
-                                if (live) ...[
+                                if (episode.isReplay) Text('回放', style: TextStyle(color: palette.tealDark)),
+                                if (upcoming)
+                                  Text('直播预告 · ${previewTime(episode)}', style: TextStyle(color: palette.tealDark))
+                                else if (live) ...[
                                   if (episode.audioUrl.isEmpty) const Text('暂无音源'),
                                 ] else ...[
                                   Text('|', style: TextStyle(color: palette.line)),
@@ -380,8 +394,9 @@ class EpisodeRow extends StatelessWidget {
                                     Text('|', style: TextStyle(color: palette.line)),
                                     Text(formatDate(episode.onlineTime)),
                                   ],
-                                  if (progress > 0)
-                                    Text('已听${progress.round()}%', style: TextStyle(color: palette.tealDark)),
+                                  if (progress > 0 || entry != null)
+                                    Text(entry?.done == true || progress <= 0 ? entry!.label : '已听${progress.round()}%',
+                                      style: TextStyle(color: palette.tealDark)),
                                 ],
                               ],
                             ),
@@ -393,7 +408,15 @@ class EpisodeRow extends StatelessWidget {
                 ),
               ),
             ),
-            ?action,
+            if (upcoming)
+              IconButton(tooltip: '加入日历', icon: const Icon(Icons.event_available), onPressed: () => addReminder(context, episode))
+            else if (!live && library != null)
+              Column(children: [
+                IconButton(tooltip: saved ? '取消单集收藏' : '收藏单集', onPressed: () => library.toggle(episode),
+                  icon: Icon(saved ? Icons.bookmark : Icons.bookmark_outline, color: saved ? palette.tealDark : palette.muted)),
+                ?action,
+              ])
+            else if (action != null) action!,
           ],
         ),
       ),

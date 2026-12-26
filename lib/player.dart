@@ -5,6 +5,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 
 import 'api.dart';
+import 'library.dart';
 import 'custom_albums.dart';
 
 /// Connection state of the live broadcast session.
@@ -57,6 +58,7 @@ class QueueRemoval {
 class RadioPlayer extends ChangeNotifier {
   RadioPlayer({this.audio, this.skipAudio = false, this.liveConnectTimeout = const Duration(seconds: 15)}) {
     if (!skipAudio) {
+      addListener(_syncListening);
       _positionSub = engine.positionStream.listen((value) {
         // Live streams have no seekable progress; keep the paused recording position.
         if (_liveEpisode != null) return;
@@ -87,6 +89,7 @@ class RadioPlayer extends ChangeNotifier {
         }
         // loop-one tracks are handled by LoopMode.one; never auto-advance.
         if (isLoopingEpisode(current)) return;
+        saveProgress(done: true);
         if (stopAfterEpisode) {
           stopAfterEpisode = false;
           playing = false;
@@ -107,6 +110,36 @@ class RadioPlayer extends ChangeNotifier {
       _discontinuitySub = engine.positionDiscontinuityStream.listen(_onPositionDiscontinuity);
       _errorSub = engine.errorStream.listen(_onEngineError);
     }
+  }
+
+  final library = EpisodeLibrary();
+
+  void saveProgress({bool done = false}) {
+    if (!done && library.progress(current?.id ?? 0)?.done == true && (_ended || position >= duration)) return;
+    library.recordProgress(current, position, duration, done: done || _ended);
+  }
+
+  void _restoreProgress(Episode episode) {
+    final entry = library.progress(episode.id);
+    final resume = entry != null && !entry.done && canResume(entry.position, entry.duration);
+    position = resume ? entry.position : Duration.zero;
+    duration = resume ? entry.duration : Duration.zero;
+  }
+
+  Future<void> setSpeed(double rate) async {
+    if (!playbackRates.contains(rate) || isLive || isLoopingEpisode(current)) return;
+    if (!skipAudio && _loaded) await engine.setSpeed(rate);
+    library.setRate(rate);
+    notifyListeners();
+  }
+
+  void _syncListening() {
+    if (skipAudio) return;
+    final audible = engine.playing && engine.processingState == ProcessingState.ready;
+    if (audible && !isLive && playing && _loaded && current != null && history.firstOrNull?.id != current!.id) {
+      _recordHistory(current!);
+    }
+    library.listenTo(audible ? (livePlaying ? liveEpisode : !isLive && playing && _loaded ? current : null) : null);
   }
 
   final AudioPlayer? audio;
@@ -213,6 +246,7 @@ class RadioPlayer extends ChangeNotifier {
 
   Future<void> playQueue(List<Episode> nextQueue, int nextIndex) async {
     if (nextIndex < 0 || nextIndex >= nextQueue.length) return;
+    if (nextQueue[nextIndex].isUpcoming) return;
     if (_liveEpisode != null) await _endLive(notify: false);
     final next = nextQueue[nextIndex];
     if (current?.id == next.id) {
@@ -242,12 +276,12 @@ class RadioPlayer extends ChangeNotifier {
       }
       return;
     }
+    saveProgress();
     queue = List.of(nextQueue);
     index = nextIndex;
     current = queue[index];
     playing = current!.audioUrl.isNotEmpty;
-    position = Duration.zero;
-    duration = Duration.zero;
+    _restoreProgress(current!);
     _ended = false;
     final wasLoaded = _loaded;
     _loaded = false;
@@ -352,6 +386,7 @@ class RadioPlayer extends ChangeNotifier {
       return;
     }
     if (_liveEpisode != null) await _endLive(notify: false);
+    saveProgress();
     final wasPlaying = playing;
     playing = false;
     _loaded = false;
@@ -421,6 +456,7 @@ class RadioPlayer extends ChangeNotifier {
     if (removed < 0) return null;
     final removedEpisode = queue[removed];
     final wasCurrent = removed == index;
+    if (wasCurrent) saveProgress();
     final wasPlaying = playing;
     final removal = QueueRemoval(
       episode: removedEpisode,
@@ -488,8 +524,7 @@ class RadioPlayer extends ChangeNotifier {
       queue = next;
       index = replacement;
       current = next[replacement];
-      position = Duration.zero;
-      duration = Duration.zero;
+      _restoreProgress(current!);
       _ended = false;
       error = null;
       if (!wasPlaying) {
@@ -501,7 +536,7 @@ class RadioPlayer extends ChangeNotifier {
         _engineQueueIds = const [];
         notifyListeners();
         if (!skipAudio && wasLoaded) {
-          await _loadQueueOnEngine(initialPosition: Duration.zero);
+          await _loadQueueOnEngine(initialPosition: position);
         }
         return removal;
       }
@@ -711,7 +746,10 @@ class RadioPlayer extends ChangeNotifier {
         ),
       );
       _loaded = true;
+      if (engine.speed != library.speed && !isLoopingEpisode(current)) await engine.setSpeed(library.speed);
+      if (isLoopingEpisode(current) && engine.speed != 1) await engine.setSpeed(1);
       await _syncLoopMode();
+      _syncListening();
       return true;
     } catch (_) {
       _loaded = false;
@@ -769,6 +807,7 @@ class RadioPlayer extends ChangeNotifier {
   }
 
   void _onEnginePlayerState(PlayerState state) {
+    _syncListening();
     if (_drivingEngine > 0) return;
     if (_liveEpisode != null) {
       _onLivePlayerState(state);
@@ -852,6 +891,7 @@ class RadioPlayer extends ChangeNotifier {
     }
     _liveStarting = true;
     try {
+      if (engine.speed != 1) await engine.setSpeed(1);
       if (engine.loopMode != LoopMode.off) {
         await _driveEngine(false, () => engine.setLoopMode(LoopMode.off));
       }
@@ -931,6 +971,7 @@ class RadioPlayer extends ChangeNotifier {
   /// on the next play. Pause from those controls only sets [playing] to false
   /// and keeps the resumable session.
   void _handleExternalStop() {
+    saveProgress();
     queue = const [];
     index = -1;
     current = null;
@@ -954,10 +995,18 @@ class RadioPlayer extends ChangeNotifier {
     if (queueIndex < 0) return;
     // Notification/lockscreen/car skip or auto-advance at the end of an episode.
     final episode = queue[queueIndex];
+    saveProgress();
     index = queueIndex;
     current = episode;
-    position = Duration.zero;
-    duration = engine.duration ?? Duration.zero;
+    _restoreProgress(episode);
+    duration = engine.duration ?? duration;
+    final resume = position;
+    final speed = isLoopingEpisode(episode) ? 1.0 : library.speed;
+    scheduleMicrotask(() {
+      if (current != episode || isLive || !_loaded) return;
+      if (resume > Duration.zero) unawaited(seek(resume));
+      if (engine.speed != speed) unawaited(engine.setSpeed(speed));
+    });
     error = null;
     _ended = false;
     if (isLoopingEpisode(episode)) _stopAfterEpisode = false;
@@ -970,10 +1019,18 @@ class RadioPlayer extends ChangeNotifier {
     if (_drivingEngine > 0 || _liveEpisode != null) return;
     if (discontinuity.reason != PositionDiscontinuityReason.autoAdvance) return;
     // A different index is a skip/auto-advance, mapped by _onEngineIndex.
-    if (discontinuity.previousEvent.currentIndex != discontinuity.event.currentIndex) return;
+    final previous = discontinuity.previousEvent.currentIndex;
+    if (previous != discontinuity.event.currentIndex) {
+      if (previous != null && previous >= 0 && previous < _engineQueueIds.length) {
+        final finished = queue.where((e) => e.id == _engineQueueIds[previous]).firstOrNull;
+        library.recordProgress(finished, Duration.zero, Duration.zero, done: true);
+      }
+      return;
+    }
     // Same item restarted: loop-one episodes keep looping; the episode-end
     // sleep timer uses LoopMode.one as its completion signal, so pause here.
     if (!_stopAfterEpisode || isLoopingEpisode(current)) return;
+    saveProgress(done: true);
     _stopAfterEpisode = false;
     playing = false;
     position = Duration.zero;
@@ -1039,6 +1096,7 @@ class RadioPlayer extends ChangeNotifier {
     unawaited(_indexSub?.cancel());
     unawaited(_discontinuitySub?.cancel());
     unawaited(_errorSub?.cancel());
+    library.dispose();
     _owned?.dispose();
     super.dispose();
   }

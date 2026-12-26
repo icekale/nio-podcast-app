@@ -222,7 +222,8 @@ void main() {
     await _pumpApp(tester, client: _client(now, server), player: player);
 
     final rows = tester.widgetList<EpisodeRow>(find.byType(EpisodeRow)).toList();
-    expect(rows.map((row) => row.episode.title), ['特别现场', '字符串现场', '暂无音源现场', '日间节目', '目录节目']);
+    expect(rows.map((row) => row.episode.title), ['特别现场', '字符串现场', '暂无音源现场', '未开始直播', '日间节目', '目录节目']);
+    expect(find.byTooltip('加入日历'), findsOneWidget);
     expect(find.byKey(const Key('live-badge')), findsNWidgets(3));
 
     final palette = NioPalette(Brightness.light);

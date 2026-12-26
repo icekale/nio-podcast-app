@@ -110,7 +110,9 @@ void main() {
       expect(result.episodes.first.audioUrl, 'https://cdn.example/replay.m4a');
       expect(result.episodes.first.isLive, isFalse);
       // Replays keep the broadcast artwork and their own recording audio.
-      expect(result.episodes[1].albumPic, 'https://cdn.example/album.jpg');
+      expect(result.episodes[1].albumPic, 'https://cdn.example/live.jpg');
+      expect(result.upcoming.single.id, 10);
+      expect(result.upcoming.single.audioUrl, isEmpty);
       expect(result.episodes[1].audioUrl, 'https://cdn.example/replay2.m4a');
       expect(result.episodes[1].isReplay, isTrue);
       expect(result.episodes[1].isLive, isFalse);

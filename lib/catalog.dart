@@ -133,13 +133,13 @@ CategorySectionsData groupAlbumsByCategory(List<Album> albums, [List<int> favori
   );
 }
 
-HomeSelection mergeDaytime(HomeSelection fallback, List<Episode> daytime, {List<Episode> liveEpisodes = const []}) {
-  final liveIds = {for (final episode in liveEpisodes) episode.id};
-  final fallbackRecordings = fallback.recordings.where((episode) => !episode.isLive && !liveIds.contains(episode.id)).toList();
+HomeSelection mergeDaytime(HomeSelection fallback, List<Episode> daytime, {List<Episode> liveEpisodes = const [], List<Episode> upcoming = const []}) {
+  final liveIds = {for (final episode in [...liveEpisodes, ...upcoming]) episode.id};
+  final fallbackRecordings = fallback.recordings.where((episode) => !episode.isLive && !episode.isUpcoming && !liveIds.contains(episode.id)).toList();
   if (daytime.isEmpty) {
     return HomeSelection(
       heading: fallback.heading,
-      episodes: [...liveEpisodes, ...fallbackRecordings],
+      episodes: [...liveEpisodes, ...upcoming, ...fallbackRecordings],
       recordings: fallbackRecordings,
     );
   }
@@ -148,8 +148,8 @@ HomeSelection mergeDaytime(HomeSelection fallback, List<Episode> daytime, {List<
       ? fallbackRecordings.where((episode) => !daytimeIds.contains(episode.id)).toList()
       : const <Episode>[];
   final recordings = [
-    ...daytime.where((episode) => !episode.isLive && !liveIds.contains(episode.id)),
+    ...daytime.where((episode) => !episode.isLive && !episode.isUpcoming && !liveIds.contains(episode.id)),
     ...extra,
   ];
-  return HomeSelection(heading: '日间', episodes: [...liveEpisodes, ...recordings], recordings: recordings);
+  return HomeSelection(heading: '日间', episodes: [...liveEpisodes, ...upcoming, ...recordings], recordings: recordings);
 }

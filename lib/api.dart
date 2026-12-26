@@ -62,6 +62,7 @@ class Episode {
   final int liveDuration;
   final bool isReplay;
 
+  bool get isUpcoming => playbackMode == 'upcoming';
   bool get isLive => playbackMode == 'live';
 
   Map<String, dynamic> toJson() => {
@@ -296,7 +297,7 @@ class HomeSelection {
   final List<Episode> recordings;
 }
 
-typedef DaytimeEpisodes = ({List<Episode> episodes, List<Episode> liveEpisodes});
+typedef DaytimeEpisodes = ({List<Episode> episodes, List<Episode> liveEpisodes, List<Episode> upcoming});
 
 String normalizeAudioUrl(String url) {
   if (url.isEmpty) return '';
@@ -415,9 +416,10 @@ DaytimeEpisodes splitRadioList(List<Map<String, dynamic>> items, {int? now}) {
   final nowMs = now ?? DateTime.now().millisecondsSinceEpoch;
   final episodes = <Episode>[];
   final streams = <String, Episode>{};
+  final upcoming = <String, Episode>{};
   for (final item in items) {
     final episode = Episode.fromApi(item);
-    if (episode.isReplay || _hasNoLiveInfo(item)) {
+    if (!episode.isReplay && _hasNoLiveInfo(item)) {
       episodes.add(episode);
       continue;
     }
@@ -427,17 +429,26 @@ DaytimeEpisodes splitRadioList(List<Map<String, dynamic>> items, {int? now}) {
     final scale = timestamp > 0 && timestamp < 1000000000000 ? 1000 : 1;
     final start = timestamp * scale;
     final duration = episode.liveDuration * scale;
+    final key = _liveDedupeKey(item, episode, start);
+    final art = item['audioPic'];
+    final program = episode.copyWith(
+      id: _positiveInt(key) ?? stableLiveId(key),
+      albumPic: art is String && art.isNotEmpty ? art : episode.albumPic,
+    );
+    if (episode.isReplay || state == 'replay') {
+      if (program.audioUrl.isNotEmpty) episodes.add(program.copyWith(isReplay: true, playbackMode: 'replay'));
+      continue;
+    }
+    if (start > nowMs && start < 8640000000000000 && !{'ended', 'finished', 'offline'}.contains(state)) {
+      upcoming[key] = program.copyWith(playbackMode: 'upcoming', audioUrl: '', liveStartTime: start, liveDuration: duration);
+      continue;
+    }
     final scheduled = start > 0 && duration > 0;
     final outsideWindow = start > nowMs || (scheduled && start + duration <= nowMs);
     final audioUrl = liveStreamUrl(item['liveAddress']);
     // Numeric status codes are not documented. Prefer the stream and its broadcast window.
     if (!inactiveLiveStates.contains(state) && !outsideWindow && (audioUrl.isNotEmpty || state == 'live' || scheduled)) {
-      final key = _liveDedupeKey(item, episode, start);
-      final rawAudioPic = item['audioPic'];
-      final audioPic = rawAudioPic is String && rawAudioPic.isNotEmpty ? rawAudioPic : episode.albumPic;
-      streams[key] = episode.copyWith(
-        id: _positiveInt(key) ?? stableLiveId(key),
-        albumPic: audioPic,
+      streams[key] = program.copyWith(
         audioUrl: audioUrl,
         playbackMode: 'live',
       );
@@ -445,7 +456,9 @@ DaytimeEpisodes splitRadioList(List<Map<String, dynamic>> items, {int? now}) {
       episodes.add(episode);
     }
   }
-  return (episodes: episodes, liveEpisodes: streams.values.toList());
+  upcoming.removeWhere((key, _) => streams.containsKey(key));
+  final previews = upcoming.values.toList()..sort((a,b) => a.liveStartTime.compareTo(b.liveStartTime));
+  return (episodes: episodes, liveEpisodes: streams.values.toList(), upcoming: previews);
 }
 
 /// Matches nio-podcast-web/src/catalog.js getBeijingDayKey (JS month is 0-based).
