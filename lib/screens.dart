@@ -12,6 +12,7 @@ import 'custom_albums.dart';
 import 'covers.dart';
 import 'format.dart';
 import 'player.dart';
+import 'library.dart';
 import 'store.dart';
 import 'launch_splash.dart';
 import 'theme.dart';
@@ -41,6 +42,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
   HomeSelection? _home;
   List<Episode> _daytime = const [];
   List<Episode> _liveEpisodes = const [];
+  List<Episode> _upcoming = const [];
   Object? _error;
   var _loading = true;
   var _refreshing = false;
@@ -58,7 +60,8 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
   SharedPreferences? _prefs;
   int? _savedEpisodeId;
   var _savedQueueLength = -1;
-  var _savedHistoryLength = -1;
+  List<Episode>? _savedHistory;
+  bool _wasPlaying = false;
   var _savedPositionBucket = -1;
   String _queueTab = 'queue';
   Timer? _sleep;
@@ -89,7 +92,10 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
         _navTick.value++;
       }
     });
-    _lifecycle = AppLifecycleListener(onPause: _persistPlayback, onResume: _handleResume);
+    _lifecycle = AppLifecycleListener(onPause: () {
+      widget.player.library.flush();
+      _persistPlayback(force: true);
+    }, onResume: _handleResume);
     _miniEpisodeId = widget.player.current?.id;
     widget.player.addListener(_persistPlayback);
     widget.player.addListener(_syncMiniHide);
@@ -143,6 +149,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
     _prefs = prefs;
+    widget.player.library.restore(prefs);
     final playback = loadPlayback(prefs);
     final storedSeenAt = loadAlbumsSeenAt(prefs);
     final pendingSeenWrite = _pendingSeenWrite;
@@ -180,10 +187,11 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     if (daytime != null) {
       if (daytime.episodes.isNotEmpty) _daytime = daytime.episodes;
       _liveEpisodes = daytime.liveEpisodes;
+      _upcoming = daytime.upcoming;
     }
     setState(() {
       _catalog = catalog;
-      _home = mergeDaytime(selectHomeEpisodes(catalog.albums), _daytime, liveEpisodes: _liveEpisodes);
+      _home = mergeDaytime(selectHomeEpisodes(catalog.albums), _daytime, liveEpisodes: _liveEpisodes, upcoming: _upcoming);
       _loading = false;
       _stale = true;
     });
@@ -197,12 +205,20 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
 
   void _applyDaytime(DaytimeEpisodes daytime) {
     // A live-only response still carries fresh live status; keep the previous recordings.
-    if (daytime.episodes.isNotEmpty) _daytime = daytime.episodes;
+    if (daytime.episodes.isNotEmpty) {
+      final fresh = {for (final e in daytime.episodes) e.id: e};
+      _daytime = [
+        ...fresh.values,
+        if (fresh.values.every((e) => e.isReplay))
+          ..._daytime.where((e) => !e.isReplay && !fresh.containsKey(e.id)),
+      ];
+    }
     _liveEpisodes = daytime.liveEpisodes;
+    _upcoming = daytime.upcoming;
     _syncLivePlayback();
     final prefs = _prefs;
     if (prefs != null) {
-      unawaited(saveCachedDaytime(prefs, episodes: _daytime, liveEpisodes: _liveEpisodes));
+      unawaited(saveCachedDaytime(prefs, episodes: _daytime, liveEpisodes: _liveEpisodes, upcoming: _upcoming));
     }
   }
 
@@ -216,19 +232,24 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     }
   }
 
-  void _persistPlayback() {
+  void _persistPlayback({bool force = false}) {
     final prefs = _prefs;
     if (prefs == null) return;
     final player = widget.player;
     final episodeId = player.current?.id;
     final queueLength = player.queue.length;
     final positionBucket = player.position.inSeconds ~/ 5;
-    if (player.history.length != _savedHistoryLength) {
-      _savedHistoryLength = player.history.length;
+    if (player.history != _savedHistory) {
+      _savedHistory = player.history;
       unawaited(saveHistory(prefs, player.history));
     }
-    if (episodeId == _savedEpisodeId && queueLength == _savedQueueLength && positionBucket == _savedPositionBucket) {
+    final paused = _wasPlaying && !player.playing;
+    _wasPlaying = player.playing;
+    if (!force && !paused && episodeId == _savedEpisodeId && queueLength == _savedQueueLength && positionBucket == _savedPositionBucket) {
       return;
+    }
+    if (!player.isLive && (player.playing || paused || force || player.library.progress(episodeId ?? 0) == null)) {
+      player.saveProgress();
     }
     _savedEpisodeId = episodeId;
     _savedQueueLength = queueLength;
@@ -264,7 +285,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
       final catalog = _catalog;
       if (catalog == null) return;
       setState(() {
-        _home = mergeDaytime(selectHomeEpisodes(catalog.albums), _daytime, liveEpisodes: _liveEpisodes);
+        _home = mergeDaytime(selectHomeEpisodes(catalog.albums), _daytime, liveEpisodes: _liveEpisodes, upcoming: _upcoming);
       });
     }));
     try {
@@ -273,7 +294,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
       final fallback = selectHomeEpisodes(catalog.albums);
       setState(() {
         _catalog = catalog;
-        _home = mergeDaytime(fallback, _daytime, liveEpisodes: _liveEpisodes);
+        _home = mergeDaytime(fallback, _daytime, liveEpisodes: _liveEpisodes, upcoming: _upcoming);
         _loading = false;
         _refreshing = false;
         _stale = false;
@@ -305,7 +326,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
       _applyDaytime(daytime);
       final fallback = selectHomeEpisodes(catalog.albums);
       setState(() {
-        _home = mergeDaytime(fallback, _daytime, liveEpisodes: _liveEpisodes);
+        _home = mergeDaytime(fallback, _daytime, liveEpisodes: _liveEpisodes, upcoming: _upcoming);
       });
     } catch (_) {
       // Keep the current recording list and any live stream through an outage.
@@ -455,6 +476,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
   }
 
   Future<void> _play(Episode episode, [List<Episode>? queue]) {
+    if (episode.isUpcoming) return Future.value();
     if (episode.isLive) return widget.player.playLive(episode);
     if (isLoopingEpisode(episode) && _sleepLabel == '本集结束') {
       _sleep?.cancel();
@@ -673,7 +695,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
             Positioned.fill(
               child: NotificationListener<ScrollNotification>(
                 onNotification: _onBodyScroll,
-                child: _body(),
+                child: LibraryScope(notifier: widget.player.library, child: _body()),
               ),
             ),
             Positioned(
@@ -908,6 +930,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     }
     if (screen == AppScreen.favorites) {
       return FavoritesView(
+        onPlayEpisode: (episode) => _play(episode, widget.player.library.saved),
         catalog: catalog,
         favoriteIds: _favoriteIds,
         updatedAlbums: selectUpdatedAlbums(catalog.albums, _favoriteIds, _favoritesSeenAt),
@@ -1614,6 +1637,7 @@ class FavoritesView extends StatelessWidget {
     required this.catalog,
     required this.favoriteIds,
     required this.updatedAlbums,
+    this.onPlayEpisode,
     this.miniPlayerHeight = 0,
     required this.onBack,
     required this.onBrowse,
@@ -1624,6 +1648,7 @@ class FavoritesView extends StatelessWidget {
   final Catalog catalog;
   final List<int> favoriteIds;
   final List<Album> updatedAlbums;
+  final ValueChanged<Episode>? onPlayEpisode;
   final double miniPlayerHeight;
   final VoidCallback onBack;
   final VoidCallback onBrowse;
@@ -1645,6 +1670,12 @@ class FavoritesView extends StatelessWidget {
           child: ListView(
             padding: listPagePadding(context, miniPlayerHeight: miniPlayerHeight),
             children: [
+              if (LibraryScope.of(context)?.saved case final saved? when saved.isNotEmpty) ...[
+                SectionHeading(title: '单集收藏', count: saved.length),
+                for (final episode in saved)
+                  EpisodeRow(episode: episode, onPlay: () => onPlayEpisode?.call(episode)),
+                const SizedBox(height: 20),
+              ],
               SectionHeading(title: '专辑收藏', count: favorites.length),
               if (updatedAlbums.isNotEmpty)
                 Container(
@@ -2047,6 +2078,7 @@ class QueueSheet extends StatefulWidget {
 /// Owns tab/later/sleep state locally: the parent's setState cannot rebuild this
 /// modal route, and the player's notifications are too coarse (none while paused).
 class _QueueSheetState extends State<QueueSheet> {
+  String _historyFilter = '全部';
   late String _tab = widget.tab;
   late final List<Episode> _later = List.of(widget.later);
   late String? _sleepLabel = widget.sleepLabel;
@@ -2060,14 +2092,17 @@ class _QueueSheetState extends State<QueueSheet> {
     final palette = NioPalette(Theme.of(context).brightness);
     final media = MediaQuery.of(context);
     final items = tab == 'history'
-        ? player.history
+        ? player.history.where((e) {
+            final done = player.library.progress(e.id)?.done == true;
+            return _historyFilter == '全部' || (_historyFilter == '已听完') == done;
+          }).toList()
         : tab == 'later'
             ? later
             : player.queue;
     final empty = tab == 'queue'
         ? '播放列表是空的'
         : tab == 'history'
-            ? '还没有听过的节目'
+            ? (_historyFilter == '全部' ? '还没有听过的节目' : '没有符合筛选条件的节目')
             : '稍后播放是空的';
     final maxHeight = math.min(media.size.height * 0.78, 720.0);
     final bottomInset = math.max(16.0, media.padding.bottom);
@@ -2113,7 +2148,17 @@ class _QueueSheetState extends State<QueueSheet> {
                 ),
                 Row(
                   children: [
-                    const Expanded(child: Text('播放列表', style: TextStyle(fontSize: 24.8, fontWeight: FontWeight(650)))),
+                    const Expanded(child: Text('播放列表', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 24.8, fontWeight: FontWeight(650)))),
+                    if (!player.isLive && !isLoopingEpisode(player.current))
+                      PopupMenuButton<double>(
+                        tooltip: '播放速度',
+                        initialValue: player.library.speed,
+                        onSelected: player.setSpeed,
+                        itemBuilder: (_) => [
+                          for (final rate in playbackRates) PopupMenuItem(value: rate, child: Text('$rate×')),
+                        ],
+                        child: Padding(padding: const EdgeInsets.all(10), child: Text('${player.library.speed}×')),
+                      ),
                     PopupMenuButton<String>(
                       tooltip: '睡眠定时',
                       icon: Icon(Icons.timer_outlined, color: sleepLabel != null ? palette.tealDark : palette.ink),
@@ -2157,6 +2202,12 @@ class _QueueSheetState extends State<QueueSheet> {
                   ),
                 ),
                 const SizedBox(height: 8),
+                if (tab == 'history')
+                  DropdownButton<String>(
+                    value: _historyFilter,
+                    items: [for (final label in ['全部', '未听完', '已听完']) DropdownMenuItem(value: label, child: Text(label))],
+                    onChanged: (value) => setState(() => _historyFilter = value ?? '全部'),
+                  ),
                 if (items.isEmpty)
                   Flexible(
                     fit: FlexFit.loose,
@@ -2204,6 +2255,7 @@ class _QueueSheetState extends State<QueueSheet> {
 
   Widget _queueRow(BuildContext context, Episode episode, {required bool active, required String tab}) {
     final palette = NioPalette(Theme.of(context).brightness);
+    final progress = widget.player.library.progress(episode.id);
     final Widget? trailing = tab == 'queue'
         ? Row(
             mainAxisSize: MainAxisSize.min,
@@ -2216,12 +2268,14 @@ class _QueueSheetState extends State<QueueSheet> {
                 tooltip: '管理 ${episode.title}',
                 icon: Icon(Icons.more_horiz, size: 20, color: palette.ink),
                 onSelected: (value) {
+                  if (value == 'save') widget.player.library.toggle(episode);
                   if (value == 'next') widget.onPlayNext(episode);
                   if (value == 'remove') widget.onRemove(episode.id);
                 },
                 itemBuilder: (context) => [
                   // The current episode is already playing; it cannot be moved next.
                   PopupMenuItem(value: 'next', enabled: !active, child: const Text('下一首播放')),
+                  PopupMenuItem(value: 'save', child: Text(widget.player.library.contains(episode.id) ? '取消单集收藏' : '收藏单集')),
                   const PopupMenuItem(value: 'remove', child: Text('移出列表')),
                 ],
               ),
@@ -2266,7 +2320,7 @@ class _QueueSheetState extends State<QueueSheet> {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          '${episode.albumName.isEmpty ? 'NIO Radio' : episode.albumName} · ${formatDuration(episode.durationMs)}',
+                          '${progress?.label ?? ''} ${episode.albumName.isEmpty ? 'NIO Radio' : episode.albumName} · ${formatDuration(episode.durationMs)}'.trim(),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(color: palette.muted, fontSize: 12.5, height: 1.25),

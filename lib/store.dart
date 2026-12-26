@@ -43,6 +43,7 @@ DaytimeEpisodes? loadCachedDaytime(SharedPreferences prefs) {
     final now = DateTime.now().millisecondsSinceEpoch;
     return (
       episodes: read('episodes'),
+      upcoming: read('upcoming').where((e) => e.isUpcoming && e.liveStartTime > now).toList(),
       liveEpisodes: read('liveEpisodes').where((episode) => isLiveEpisodeActive(episode, now: now)).toList(),
     );
   } catch (_) {
@@ -54,11 +55,13 @@ Future<void> saveCachedDaytime(
   SharedPreferences prefs, {
   required List<Episode> episodes,
   required List<Episode> liveEpisodes,
+  List<Episode> upcoming = const [],
 }) {
   return prefs.setString(
     daytimeCacheKey,
     jsonEncode({
       'episodes': [for (final episode in episodes) episode.toJson()],
+      'upcoming': [for (final episode in upcoming) episode.toJson()],
       'liveEpisodes': [for (final episode in liveEpisodes) episode.toJson()],
     }),
   );
