@@ -244,12 +244,12 @@ class RadioPlayer extends ChangeNotifier {
     return false;
   }
 
-  Future<void> playQueue(List<Episode> nextQueue, int nextIndex) async {
+  Future<void> playQueue(List<Episode> nextQueue, int nextIndex, {Duration? startAt}) async {
     if (nextIndex < 0 || nextIndex >= nextQueue.length) return;
     if (nextQueue[nextIndex].isUpcoming) return;
     if (_liveEpisode != null) await _endLive(notify: false);
     final next = nextQueue[nextIndex];
-    if (current?.id == next.id) {
+    if (current?.id == next.id && startAt == null) {
       final playableIds = [for (final item in nextQueue) if (item.audioUrl.isNotEmpty) item.id];
       final engineOutdated = _loaded && !listEquals(playableIds, _engineQueueIds);
       queue = List.of(nextQueue);
@@ -282,6 +282,11 @@ class RadioPlayer extends ChangeNotifier {
     current = queue[index];
     playing = current!.audioUrl.isNotEmpty;
     _restoreProgress(current!);
+    if (startAt != null) {
+      position = startAt;
+      duration = Duration(milliseconds: next.durationMs);
+      _lastSeekAt = DateTime.now();
+    }
     _ended = false;
     final wasLoaded = _loaded;
     _loaded = false;
@@ -302,7 +307,7 @@ class RadioPlayer extends ChangeNotifier {
       if (wasLoaded) await _driveEngine(false, engine.stop);
       return;
     }
-    await _play(reload: true);
+    await _play(reload: true, startAt: startAt);
   }
 
   Future<void> playEpisode(Episode episode, [List<Episode>? visibleQueue]) async {
@@ -631,7 +636,7 @@ class RadioPlayer extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _play({bool reload = false}) async {
+  Future<void> _play({bool reload = false, Duration? startAt}) async {
     if (skipAudio) return;
     if (_liveEpisode != null) return;
     final episode = current;
@@ -647,7 +652,7 @@ class RadioPlayer extends ChangeNotifier {
           position = Duration.zero;
         }
         // Restored sessions only seek back when the saved position is worth resuming.
-        final initial = _resumePosition();
+        final initial = startAt ?? _resumePosition();
         if (initial != position) {
           position = initial;
           notifyListeners();
