@@ -286,9 +286,10 @@ class Catalog {
 }
 
 class HomeSelection {
-  const HomeSelection({required this.heading, required this.episodes, List<Episode>? recordings})
+  const HomeSelection({required this.heading, required this.episodes, List<Episode>? recordings, this.estimatedSeconds})
       : recordings = recordings ?? episodes;
   final String heading;
+  final int? estimatedSeconds;
 
   /// Display order: pinned live items first, then [recordings].
   final List<Episode> episodes;

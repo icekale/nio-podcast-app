@@ -11,6 +11,7 @@ import 'catalog.dart';
 import 'episode_index.dart';
 import 'episode_links.dart';
 import 'platform_actions.dart';
+import 'personal_radio.dart';
 import 'subscriptions.dart';
 import 'custom_albums.dart';
 import 'covers.dart';
@@ -58,6 +59,8 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
   final _favoriteIds = <int>[];
   final _later = <Episode>[];
   final _cities = <int>{};
+  var _radio = const RadioPreferences();
+  (double, int)? _radioState;
   final _readTimes = <int,int>{};
   EpisodeIndex? _index;
   EpisodeIndex get _episodeIndex {
@@ -105,6 +108,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     }, onResume: _handleResume);
     _miniEpisodeId = widget.player.current?.id;
     widget.player.addListener(_persistPlayback);
+    widget.player.library.addListener(_refreshRadio);
     widget.player.addListener(_syncMiniHide);
     actions.setMethodCallHandler((call) async {
       if (call.method == 'link') _receiveLink(call.arguments as String?);
@@ -174,6 +178,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     _sleep?.cancel();
     _daytimeTimer?.cancel();
     widget.player.removeListener(_persistPlayback);
+    widget.player.library.removeListener(_refreshRadio);
     widget.player.removeListener(_syncMiniHide);
     _lifecycle?.dispose();
     super.dispose();
@@ -199,6 +204,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     if (!mounted) return;
     _prefs = prefs;
     widget.player.library.restore(prefs);
+    _radio = RadioPreferences.load(prefs);
     final playback = loadPlayback(prefs);
     final storedSeenAt = loadAlbumsSeenAt(prefs);
     setState(() {
@@ -372,7 +378,8 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
         _home = _selectHome(catalog);
       });
     } catch (_) {
-      // Keep the current recording list and any live stream through an outage.
+      // Recalculate the time slot even while offline.
+      if (mounted && _radio.enabled) setState(() => _home = _selectHome(catalog));
     } finally {
       _daytimeRefreshing = false;
     }
@@ -480,7 +487,32 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     });
   }
 
+  void _changeRadio(RadioPreferences value) {
+    setState(() {
+      _radio = value;
+      _home = _selectHome(_catalog!);
+    });
+    if (_prefs != null) unawaited(value.save(_prefs!));
+  }
+
+  void _refreshRadio() {
+    if (!_radio.enabled || _catalog == null) return;
+    final library = widget.player.library;
+    if (_radioState != (library.speed, library.completionRevision)) {
+      setState(() => _home = _selectHome(_catalog!));
+    }
+  }
+
   HomeSelection _selectHome(Catalog catalog) {
+    if (_radio.enabled) {
+      final library = widget.player.library;
+      _radioState = (library.speed, library.completionRevision);
+      return personalRadio(
+        albums: catalog.albums, preferences: _radio, library: library,
+        now: DateTime.now().millisecondsSinceEpoch, daytime: _daytime,
+        live: _liveEpisodes, upcoming: _upcoming, cities: _cities, favorites: _favoriteIds,
+      );
+    }
     final regular = mergeDaytime(selectHomeEpisodes(catalog.albums), _daytime);
     final ordered = prioritizeCities(regular.recordings, catalog.albums, _cities, DateTime.now().millisecondsSinceEpoch);
     return mergeDaytime(HomeSelection(heading: regular.heading, episodes: ordered), const [],
@@ -538,6 +570,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
         _readTimes[albumId] = now;
         unawaited(_prefs?.setInt('read.$albumId', now));
       }
+      if (_radio.enabled) _home = _selectHome(_catalog!);
     });
     final prefs = _prefs;
     if (prefs != null) unawaited(saveFavorites(prefs, _favoriteIds));
@@ -837,7 +870,11 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
           child: SizedBox.expand(
           child: HomeScreen(
             home: _home!,
-            options: CityOptions(albums: catalog.albums, cities: _cities, toggle: _toggleCity),
+            onSwitchRadio: () => _changeRadio(_radio.copyWith(enabled: !_radio.enabled)),
+            options: Column(children: [
+              if (_radio.enabled) RadioOptions(preferences: _radio, seconds: _home!.estimatedSeconds!, onChange: _changeRadio),
+              CityOptions(albums: catalog.albums, cities: _cities, toggle: _toggleCity),
+            ]),
             player: widget.player,
             miniPlayerHeight: _miniPlayerHeight,
             stale: _stale,
@@ -849,7 +886,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
               final recordings = _home!.recordings;
               if (recordings.isEmpty) return;
               final rec = recordings.first;
-              if (widget.player.liveEpisode == null && widget.player.current?.id == rec.id) {
+              if (widget.player.atStartOf(recordings)) {
                 widget.player.toggle();
               } else {
                 _play(rec, recordings);
@@ -1110,6 +1147,7 @@ class HomeScreen extends StatefulWidget {
     super.key,
     required this.home,
     this.options,
+    this.onSwitchRadio,
     required this.player,
     this.miniPlayerHeight = 0,
     required this.stale,
@@ -1126,6 +1164,7 @@ class HomeScreen extends StatefulWidget {
 
   final HomeSelection home;
   final Widget? options;
+  final VoidCallback? onSwitchRadio;
   final RadioPlayer player;
   final double miniPlayerHeight;
   final bool stale;
@@ -1170,7 +1209,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final palette = NioPalette(Theme.of(context).brightness);
     final rec = widget.home.recordings.isEmpty ? null : widget.home.recordings.first;
     final liveActive = widget.player.liveEpisode != null;
-    final playingRec = !liveActive && rec != null && widget.player.current?.id == rec.id;
+    final playingRec = widget.player.atStartOf(widget.home.recordings);
+    final personal = widget.home.estimatedSeconds != null;
     final episodes = widget.home.episodes.take(_visible).toList();
     final showContinue = MediaQuery.sizeOf(context).width >= 360;
     String playLabel = '全部播放';
@@ -1261,9 +1301,15 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Container(
               key: _recKey,
               color: palette.aqua,
-              padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
               child: Column(
                 children: [
+                  Row(children: [
+                    Expanded(child: Text(personal ? 'RADIO' : 'TODAY', style: TextStyle(color: palette.tealDark, fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1.1))),
+                    if (widget.onSwitchRadio != null)
+                      TextButton.icon(onPressed: widget.onSwitchRadio, icon: const Icon(Icons.swap_horiz, size: 18),
+                        label: Text(personal ? '今日推荐' : '我的电台')),
+                  ]),
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -1271,12 +1317,10 @@ class _HomeScreenState extends State<HomeScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('TODAY', style: TextStyle(color: palette.tealDark, fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1.1)),
-                            const SizedBox(height: 8),
-                            Text('今日推荐', style: TextStyle(fontSize: 32, height: 1.12, fontWeight: FontWeight.w700, color: palette.ink)),
+                            Text(personal ? '我的电台' : '今日推荐', style: TextStyle(fontSize: 32, height: 1.12, fontWeight: FontWeight.w700, color: palette.ink)),
                             const SizedBox(height: 16),
                             if (rec == null)
-                              Text('今天还没有新的节目', style: TextStyle(color: palette.mutedStrong))
+                              Text(personal ? '没有合适的未听节目，试试更长的通勤时间' : '今天还没有新的节目', style: TextStyle(color: palette.mutedStrong))
                             else ...[
                               Text(rec.title, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600, height: 1.35)),
                               const SizedBox(height: 8),

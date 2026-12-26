@@ -244,12 +244,20 @@ class RadioPlayer extends ChangeNotifier {
     return false;
   }
 
+  bool atStartOf(List<Episode> episodes) {
+    if (isLive || index != 0 || queue.length != episodes.length || episodes.isEmpty) return false;
+    for (var i = 0; i < queue.length; i++) {
+      if (queue[i].id != episodes[i].id || queue[i].playbackMode != episodes[i].playbackMode) return false;
+    }
+    return true;
+  }
+
   Future<void> playQueue(List<Episode> nextQueue, int nextIndex, {Duration? startAt}) async {
     if (nextIndex < 0 || nextIndex >= nextQueue.length) return;
     if (nextQueue[nextIndex].isUpcoming) return;
     if (_liveEpisode != null) await _endLive(notify: false);
     final next = nextQueue[nextIndex];
-    if (current?.id == next.id && startAt == null) {
+    if (current?.id == next.id && isLoopingEpisode(current) == isLoopingEpisode(next) && startAt == null) {
       final playableIds = [for (final item in nextQueue) if (item.audioUrl.isNotEmpty) item.id];
       final engineOutdated = _loaded && !listEquals(playableIds, _engineQueueIds);
       queue = List.of(nextQueue);
