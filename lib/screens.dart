@@ -9,6 +9,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api.dart';
 import 'catalog.dart';
 import 'episode_index.dart';
+import 'episode_links.dart';
+import 'platform_actions.dart';
 import 'subscriptions.dart';
 import 'custom_albums.dart';
 import 'covers.dart';
@@ -38,6 +40,8 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
   final List<AppScreen> _stack = [AppScreen.home];
   AppScreen get _screen => _stack.last;
   Album? _album;
+  EpisodeLink? _pendingLink;
+  EpisodeLink? _activeLink;
   String _searchQuery = '';
   Catalog? _catalog;
   HomeSelection? _home;
@@ -102,8 +106,48 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     _miniEpisodeId = widget.player.current?.id;
     widget.player.addListener(_persistPlayback);
     widget.player.addListener(_syncMiniHide);
+    actions.setMethodCallHandler((call) async {
+      if (call.method == 'link') _receiveLink(call.arguments as String?);
+    });
+    unawaited(_initialLink());
     unawaited(_start());
     _daytimeTimer = Timer.periodic(daytimeRefreshInterval, (_) => unawaited(_refreshDaytime()));
+  }
+
+  Future<void> _initialLink() async {
+    try {
+      final raw = await actions.invokeMethod<String>('initialLink');
+      if (mounted && _pendingLink == null && _activeLink == null) _receiveLink(raw);
+    } on Exception {
+      // The platform channel is available on Android.
+    }
+  }
+
+  void _receiveLink(String? raw) {
+    final link = parseLink(raw);
+    if (link == null || !mounted) return;
+    _pendingLink = link;
+    _openPendingLink();
+  }
+
+  void _openPendingLink({bool refreshed = false}) {
+    final link = _pendingLink;
+    final catalog = _catalog;
+    if (link == null || catalog == null) return;
+    final album = catalog.albums.where((a) => a.id == link.album).firstOrNull;
+    if (album == null && _stale && !refreshed) return;
+    _pendingLink = null;
+    if (album == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('找不到分享的专辑')));
+      return;
+    }
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    if (_screen == AppScreen.home || _pageSlide.status == AnimationStatus.reverse) {
+      _pageSlide.forward();
+      _stack..clear()..addAll([AppScreen.home, AppScreen.albums]);
+      _navTick.value++;
+    }
+    _go(AppScreen.album, album: album, link: link);
   }
 
   /// Restores local data and hydrates the cached catalog before touching the
@@ -116,11 +160,13 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     }
     if (!mounted) return;
     _hydrateCache();
+    _openPendingLink();
     await _load();
   }
 
   @override
   void dispose() {
+    actions.setMethodCallHandler(null);
     _pageSlide.dispose();
     _coverSlide.dispose();
     _navTick.dispose();
@@ -297,6 +343,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
         _stale = false;
       });
       _persistCatalog(catalog);
+      _openPendingLink(refreshed: true);
       final sections = groupAlbumsByCategory(catalog.albums, _favoriteIds);
       unawaited(CoverStore.prefetch([
         for (final group in sections.groups) ...group.albums,
@@ -359,7 +406,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
         CurvedAnimation(parent: controller, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic),
       );
 
-  void _go(AppScreen screen, {Album? album, String? query}) {
+  void _go(AppScreen screen, {Album? album, String? query, EpisodeLink? link}) {
     // Ignore taps while the list overlay is sliding back to home.
     if (_pageSlide.status == AnimationStatus.reverse) return;
     final previous = _screen;
@@ -368,6 +415,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
       FocusManager.instance.primaryFocus?.unfocus();
       if (previous != AppScreen.album) _stack.add(AppScreen.album);
       if (album != null) {
+        _activeLink = link;
         _album = album;
         if (_updates.contains(album)) _markRead([album]);
       }
@@ -909,6 +957,8 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
   }) {
     if (screen == AppScreen.search) {
       return SearchView(
+        index: _episodeIndex,
+        onPlay: _play,
         catalog: catalog,
         query: _searchQuery,
         favoriteIds: _favoriteIds,
@@ -955,8 +1005,13 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
   }
 
   Widget _albumPage() {
+    final link = _activeLink;
     return AlbumView(
-      api: widget.api,
+      key: ValueKey((_album!.id, link)),
+      shared: link?.episode == null ? null : SharedEpisode(
+        index: _episodeIndex, link: link!, album: _album!,
+        onPlay: (episode, offset) => widget.player.playQueue([episode], 0, startAt: offset),
+      ),      api: widget.api,
       album: _album!,
       favorited: _favoriteIds.contains(_album!.id),
       miniPlayerHeight: _miniPlayerHeight,
@@ -1343,6 +1398,8 @@ const Duration searchDebounceDuration = Duration(milliseconds: 120);
 class SearchView extends StatefulWidget {
   const SearchView({
     super.key,
+    this.index,
+    this.onPlay,
     required this.catalog,
     required this.query,
     required this.favoriteIds,
@@ -1358,6 +1415,8 @@ class SearchView extends StatefulWidget {
 
   final Catalog catalog;
   final String query;
+  final EpisodeIndex? index;
+  final void Function(Episode, List<Episode>)? onPlay;
   final List<int> favoriteIds;
   final bool showGrid;
   final double miniPlayerHeight;
@@ -1373,6 +1432,7 @@ class SearchView extends StatefulWidget {
 }
 
 class _SearchViewState extends State<SearchView> {
+  bool _episodes = false;
   late String _input = widget.query;
   late String _applied = widget.query;
   Timer? _debounce;
@@ -1431,7 +1491,7 @@ class _SearchViewState extends State<SearchView> {
       children: [
         TopBar(
           leading: IconCircleButton(icon: Icons.arrow_back, tooltip: widget.backTooltip, onPressed: widget.onBack),
-          title: SearchField(value: _input, onChanged: _onChanged, onSubmitted: _onSubmitted),
+          title: SearchField(value: _input, hint: _episodes ? '搜索节目或主播' : '搜索专辑', onChanged: _onChanged, onSubmitted: _onSubmitted),
           trailing: _input.isEmpty
               ? const SizedBox(width: 44)
               : IconCircleButton(icon: Icons.close, tooltip: '清空搜索', size: 20, onPressed: _clear),
@@ -1440,12 +1500,21 @@ class _SearchViewState extends State<SearchView> {
           child: ListView(
             padding: listPagePadding(context, miniPlayerHeight: widget.miniPlayerHeight, miniPlayerVisible: widget.miniPlayerVisible),
             children: [
+              if (widget.index != null && (searching || _episodes)) Wrap(spacing: 8, children: [
+                ChoiceChip(label: const Text('专辑'), selected: !_episodes, onSelected: (_) => setState(() => _episodes = false)),
+                ChoiceChip(label: const Text('节目'), selected: _episodes, onSelected: (_) => setState(() => _episodes = true)),
+              ]),
+              if (_episodes && searching)
+                EpisodeSearch(key: ObjectKey(widget.index), index: widget.index!, query: value, onPlay: widget.onPlay!)
+              else if (_episodes) const Text('输入节目名、专辑名或主播')
+              else ...[
               SectionHeading(title: '全部专辑', count: searching ? filtered.length : widget.catalog.albums.length),
               if (searching) ...[
                 AlbumGrid(albums: filtered, favoriteIds: widget.favoriteIds, onOpenAlbum: widget.onOpenAlbum, onToggleFavorite: widget.onToggleFavorite),
                 if (filtered.isEmpty) Padding(padding: const EdgeInsets.symmetric(vertical: 48), child: Center(child: Text('没有找到匹配的专辑', style: TextStyle(color: palette.mutedStrong)))),
               ] else if (widget.showGrid)
                 CategoryAlbumSections(albums: widget.catalog.albums, favoriteIds: widget.favoriteIds, onOpenAlbum: widget.onOpenAlbum, onToggleFavorite: widget.onToggleFavorite),
+              ],
             ],
           ),
         ),
@@ -1457,6 +1526,7 @@ class _SearchViewState extends State<SearchView> {
 class AlbumView extends StatefulWidget {
   const AlbumView({
     super.key,
+    this.shared,
     required this.api,
     required this.album,
     this.miniPlayerHeight = 0,
@@ -1469,6 +1539,7 @@ class AlbumView extends StatefulWidget {
   });
 
   final NioApi api;
+  final Widget? shared;
   final Album album;
   final double miniPlayerHeight;
   final String backTooltip;
@@ -1589,6 +1660,7 @@ class _AlbumViewState extends State<AlbumView> {
                 ],
               ),
               const SizedBox(height: 16),
+              ?widget.shared,
               if (!isCustomAlbumId(album.id))
                 Align(alignment: Alignment.centerRight, child: TextButton.icon(
                   onPressed: () {
@@ -2268,6 +2340,8 @@ class _QueueSheetState extends State<QueueSheet> {
                 tooltip: '管理 ${episode.title}',
                 icon: Icon(Icons.more_horiz, size: 20, color: palette.ink),
                 onSelected: (value) {
+                  if (value == 'share') shareEpisode(context, episode);
+                  if (value == 'timed') shareEpisode(context, episode, widget.player.position.inSeconds);
                   if (value == 'save') widget.player.library.toggle(episode);
                   if (value == 'next') widget.onPlayNext(episode);
                   if (value == 'remove') widget.onRemove(episode.id);
@@ -2275,6 +2349,9 @@ class _QueueSheetState extends State<QueueSheet> {
                 itemBuilder: (context) => [
                   // The current episode is already playing; it cannot be moved next.
                   PopupMenuItem(value: 'next', enabled: !active, child: const Text('下一首播放')),
+                  if (episode.albumId > 0) const PopupMenuItem(value: 'share', child: Text('分享节目')),
+                  if (episode.albumId > 0 && active && widget.player.position.inSeconds > 0)
+                    PopupMenuItem(value: 'timed', child: Text('从 ${formatClock(widget.player.position.inSeconds)} 分享')),
                   PopupMenuItem(value: 'save', child: Text(widget.player.library.contains(episode.id) ? '取消单集收藏' : '收藏单集')),
                   const PopupMenuItem(value: 'remove', child: Text('移出列表')),
                 ],

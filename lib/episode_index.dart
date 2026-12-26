@@ -53,6 +53,7 @@ class EpisodeIndex {
       final albums = catalog.albums
           .where((album) => album.id % 16 == id)
           .toList();
+      if (raw.length < 32768) return _decodeShard((raw, albums));
       return await compute(_decodeShard, (raw, albums));
     } catch (_) {
       _requests.remove(id);
