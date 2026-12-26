@@ -515,7 +515,14 @@ class NioApi {
     return (await fetchAlbumPage(albumId, page: page, pageSize: pageSize)).episodes;
   }
 
-  Future<EpisodePage> fetchAlbumPage(int albumId, {int page = 1, int pageSize = 30}) async {
+  Future<String> fetchShard(int id) => _guardNetwork(() async {
+    final uri = Uri.parse(catalogUrl).resolve('episodes/$id.json');
+    final response = await _client.get(uri).timeout(const Duration(seconds: 20));
+    if (response.statusCode != 200) throw ApiException('INDEX_ERROR', '节目索引加载失败');
+    return utf8.decode(response.bodyBytes);
+  });
+
+  Future<EpisodePage> fetchAlbumPage(int albumId, {int page = 1, int pageSize = 30, bool ascending = false}) async {
     final custom = customAlbumPageLoader?.call(albumId, page: page, pageSize: pageSize);
     if (custom != null) return custom;
     return _guardNetwork(() async {
@@ -525,7 +532,7 @@ class NioApi {
             headers: {'Content-Type': 'application/x-www-form-urlencoded'},
             body: {
               'albumId': '$albumId',
-              'sorttype': '2',
+              'sorttype': ascending ? '1' : '2',
               'pagenum': '$page',
               'pageSize': '$pageSize',
             },

@@ -8,6 +8,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
 import 'catalog.dart';
+import 'episode_index.dart';
+import 'subscriptions.dart';
 import 'custom_albums.dart';
 import 'covers.dart';
 import 'format.dart';
@@ -35,7 +37,6 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
   /// (scroll offset, category expansion, search query) while covered.
   final List<AppScreen> _stack = [AppScreen.home];
   AppScreen get _screen => _stack.last;
-  AppScreen? get _albumReturn => _screen == AppScreen.album && _stack.length >= 2 ? _stack[_stack.length - 2] : null;
   Album? _album;
   String _searchQuery = '';
   Catalog? _catalog;
@@ -52,11 +53,13 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
   Timer? _daytimeTimer;
   final _favoriteIds = <int>[];
   final _later = <Episode>[];
-  var _albumsSeenAt = 0;
-  var _favoritesSeenAt = 0;
-  var _seenHydrated = false;
-  var _leftFavoritesBeforeHydrate = false;
-  int? _pendingSeenWrite;
+  final _cities = <int>{};
+  final _readTimes = <int,int>{};
+  EpisodeIndex? _index;
+  EpisodeIndex get _episodeIndex {
+    if (_index?.catalog != _catalog) _index = EpisodeIndex(widget.api, _catalog!);
+    return _index!;
+  }
   SharedPreferences? _prefs;
   int? _savedEpisodeId;
   var _savedQueueLength = -1;
@@ -152,19 +155,14 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     widget.player.library.restore(prefs);
     final playback = loadPlayback(prefs);
     final storedSeenAt = loadAlbumsSeenAt(prefs);
-    final pendingSeenWrite = _pendingSeenWrite;
-    if (pendingSeenWrite != null) {
-      unawaited(saveAlbumsSeenAt(prefs, pendingSeenWrite));
-      _pendingSeenWrite = null;
-    }
     setState(() {
       _favoriteIds.addAll(loadFavorites(prefs));
       _later.addAll(loadLater(prefs));
-      if (!_leftFavoritesBeforeHydrate) {
-        _albumsSeenAt = storedSeenAt;
-        if (_screen == AppScreen.favorites) _favoritesSeenAt = storedSeenAt;
+      _cities.addAll((prefs.getStringList('cities') ?? []).map(int.tryParse).whereType<int>());
+      for (final id in _favoriteIds) {
+        _readTimes[id] = prefs.getInt('read.$id') ?? (storedSeenAt > 0 ? storedSeenAt : DateTime.now().millisecondsSinceEpoch);
+        if (!prefs.containsKey('read.$id')) unawaited(prefs.setInt('read.$id', _readTimes[id]!));
       }
-      _seenHydrated = true;
     });
     widget.player.restore(
       queue: playback?.queue ?? const [],
@@ -191,7 +189,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     }
     setState(() {
       _catalog = catalog;
-      _home = mergeDaytime(selectHomeEpisodes(catalog.albums), _daytime, liveEpisodes: _liveEpisodes, upcoming: _upcoming);
+      _home = _selectHome(catalog);
       _loading = false;
       _stale = true;
     });
@@ -285,16 +283,15 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
       final catalog = _catalog;
       if (catalog == null) return;
       setState(() {
-        _home = mergeDaytime(selectHomeEpisodes(catalog.albums), _daytime, liveEpisodes: _liveEpisodes, upcoming: _upcoming);
+        _home = _selectHome(catalog);
       });
     }));
     try {
       final catalog = await widget.api.fetchCatalog();
       if (!mounted || seq != _loadSeq) return;
-      final fallback = selectHomeEpisodes(catalog.albums);
       setState(() {
         _catalog = catalog;
-        _home = mergeDaytime(fallback, _daytime, liveEpisodes: _liveEpisodes, upcoming: _upcoming);
+        _home = _selectHome(catalog);
         _loading = false;
         _refreshing = false;
         _stale = false;
@@ -324,9 +321,8 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
       final daytime = await widget.api.fetchDaytimeEpisodes();
       if (!mounted) return;
       _applyDaytime(daytime);
-      final fallback = selectHomeEpisodes(catalog.albums);
       setState(() {
-        _home = mergeDaytime(fallback, _daytime, liveEpisodes: _liveEpisodes, upcoming: _upcoming);
+        _home = _selectHome(catalog);
       });
     } catch (_) {
       // Keep the current recording list and any live stream through an outage.
@@ -371,11 +367,13 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
       // Dismiss the search keyboard before the album page covers the list.
       FocusManager.instance.primaryFocus?.unfocus();
       if (previous != AppScreen.album) _stack.add(AppScreen.album);
-      if (album != null) _album = album;
+      if (album != null) {
+        _album = album;
+        if (_updates.contains(album)) _markRead([album]);
+      }
       _coverTick.value++;
       if (_pageSlide.isDismissed) _pageSlide.forward();
       _coverSlide.forward();
-      _syncFavoritesWatermark(previous, _screen);
       setState(_resetMiniHide);
       return;
     }
@@ -383,7 +381,6 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     final fromHome = previous == AppScreen.home || _pageSlide.isDismissed;
     _stack.add(screen);
     if (query != null) _searchQuery = query;
-    _syncFavoritesWatermark(previous, _screen);
     _navTick.value++;
     if (fromHome) _pageSlide.forward();
     setState(_resetMiniHide);
@@ -392,13 +389,9 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
   void _back() {
     if (_screen == AppScreen.album) {
       if (_coverSlide.status == AnimationStatus.reverse) return;
-      final previous = _screen;
       _coverSlide.reverse().whenComplete(() {
         if (!mounted || _coverSlide.isAnimating) return;
         if (_stack.length < 2 || _stack.last != AppScreen.album) return;
-        final next = _stack[_stack.length - 2];
-        // Sync while _albumReturn still points at the screen underneath.
-        _syncFavoritesWatermark(previous, next);
         _stack.removeLast();
         _album = null;
         _coverTick.value++;
@@ -411,7 +404,6 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     final target = _stack.length >= 2 ? _stack[_stack.length - 2] : AppScreen.home;
     if (target == AppScreen.home) {
       if (_pageSlide.status == AnimationStatus.reverse) return;
-      _syncFavoritesWatermark(previous, AppScreen.home);
       _pageSlide.reverse().whenComplete(() {
         if (!mounted || _pageSlide.isAnimating) return;
         if (_stack.length < 2 || _stack.last != previous) return;
@@ -424,25 +416,35 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     // Pop to the previous list screen: it stayed mounted underneath, so its
     // scroll offset, expanded categories and search text survive.
     _stack.removeLast();
-    _syncFavoritesWatermark(previous, target);
     _navTick.value++;
     setState(_resetMiniHide);
   }
 
-  // 对齐 web App.jsx：进收藏页立刻把水位落盘，离开时才推进内存水位以清角标。
-  // 「有更新」用进入当次的水位，所以从收藏打开专辑再返回时分区保持不变。
-  void _syncFavoritesWatermark(AppScreen from, AppScreen to) {
-    final entering = to == AppScreen.favorites && from != AppScreen.favorites;
-    final leaving = from == AppScreen.favorites && to != AppScreen.favorites;
-    if (entering) {
-      final returningFromAlbum = from == AppScreen.album && _albumReturn == AppScreen.favorites;
-      if (!returningFromAlbum) _favoritesSeenAt = _albumsSeenAt;
-      _persistAlbumsSeen(DateTime.now().millisecondsSinceEpoch);
-    }
-    if (leaving) {
-      _albumsSeenAt = DateTime.now().millisecondsSinceEpoch;
-      if (!_seenHydrated) _leftFavoritesBeforeHydrate = true;
-    }
+  List<Album> get _updates => selectUpdatedAlbums(_catalog!.albums, _favoriteIds, 0, _readTimes);
+
+  void _markRead(List<Album> albums) {
+    setState(() {
+      for (final album in albums) {
+        final time = math.max(_readTimes[album.id] ?? 0, album.latestEpisode?.onlineTime ?? DateTime.now().millisecondsSinceEpoch);
+        _readTimes[album.id] = time;
+        unawaited(_prefs?.setInt('read.${album.id}', time));
+      }
+    });
+  }
+
+  HomeSelection _selectHome(Catalog catalog) {
+    final regular = mergeDaytime(selectHomeEpisodes(catalog.albums), _daytime);
+    final ordered = prioritizeCities(regular.recordings, catalog.albums, _cities, DateTime.now().millisecondsSinceEpoch);
+    return mergeDaytime(HomeSelection(heading: regular.heading, episodes: ordered), const [],
+      liveEpisodes: _liveEpisodes, upcoming: _upcoming);
+  }
+
+  void _toggleCity(int id) {
+    setState(() {
+      if (!_cities.remove(id)) _cities.add(id);
+      _home = _selectHome(_catalog!);
+    });
+    unawaited(_prefs?.setStringList('cities', [for (final value in _cities) '$value']));
   }
 
   String _backTooltipFor(AppScreen screen) {
@@ -461,19 +463,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
     };
   }
 
-  void _persistAlbumsSeen(int timestamp) {
-    final prefs = _prefs;
-    if (prefs == null) {
-      _pendingSeenWrite = timestamp;
-      return;
-    }
-    unawaited(saveAlbumsSeenAt(prefs, timestamp));
-  }
-
-  int get _visibleUpdatesCount {
-    if (_screen == AppScreen.favorites || _catalog == null) return 0;
-    return selectUpdatedAlbums(_catalog!.albums, _favoriteIds, _albumsSeenAt).length;
-  }
+  int get _visibleUpdatesCount => _screen == AppScreen.favorites || _catalog == null ? 0 : _updates.length;
 
   Future<void> _play(Episode episode, [List<Episode>? queue]) {
     if (episode.isUpcoming) return Future.value();
@@ -496,6 +486,9 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
         _favoriteIds.remove(albumId);
       } else {
         _favoriteIds.insert(0, albumId);
+        final now = DateTime.now().millisecondsSinceEpoch;
+        _readTimes[albumId] = now;
+        unawaited(_prefs?.setInt('read.$albumId', now));
       }
     });
     final prefs = _prefs;
@@ -796,6 +789,7 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
           child: SizedBox.expand(
           child: HomeScreen(
             home: _home!,
+            options: CityOptions(albums: catalog.albums, cities: _cities, toggle: _toggleCity),
             player: widget.player,
             miniPlayerHeight: _miniPlayerHeight,
             stale: _stale,
@@ -929,11 +923,17 @@ class _RadioAppState extends State<RadioApp> with TickerProviderStateMixin {
       );
     }
     if (screen == AppScreen.favorites) {
+      final updates = _updates;
       return FavoritesView(
         onPlayEpisode: (episode) => _play(episode, widget.player.library.saved),
         catalog: catalog,
         favoriteIds: _favoriteIds,
-        updatedAlbums: selectUpdatedAlbums(catalog.albums, _favoriteIds, _favoritesSeenAt),
+        updatedAlbums: updates,
+        updates: SubscriptionUpdates(
+          key: ValueKey((catalog, updates.map((a) => a.id).join(','))),
+          index: _episodeIndex, albums: updates, since: Map.of(_readTimes),
+          onRead: _markRead, onPlay: _play,
+        ),
         miniPlayerHeight: _miniPlayerHeight,
         onBack: _back,
         onBrowse: () => _go(AppScreen.albums),
@@ -1054,6 +1054,7 @@ class HomeScreen extends StatefulWidget {
   const HomeScreen({
     super.key,
     required this.home,
+    this.options,
     required this.player,
     this.miniPlayerHeight = 0,
     required this.stale,
@@ -1069,6 +1070,7 @@ class HomeScreen extends StatefulWidget {
   });
 
   final HomeSelection home;
+  final Widget? options;
   final RadioPlayer player;
   final double miniPlayerHeight;
   final bool stale;
@@ -1249,6 +1251,7 @@ class _HomeScreenState extends State<HomeScreen> {
             padding: listPagePadding(context, miniPlayerHeight: widget.miniPlayerHeight),
             sliver: SliverList(
               delegate: SliverChildListDelegate([
+                ?widget.options,
                 SectionHeading(title: widget.home.heading, count: widget.home.episodes.length),
                 if (episodes.isEmpty)
                   Padding(padding: const EdgeInsets.symmetric(vertical: 48), child: Center(child: Text('暂无可播放的节目', style: TextStyle(color: palette.mutedStrong))))
@@ -1482,6 +1485,8 @@ class AlbumView extends StatefulWidget {
 class _AlbumViewState extends State<AlbumView> {
   final _episodes = <Episode>[];
   final _scroll = ScrollController();
+  bool _ascending = false;
+  int _request = 0;
   var _page = 1;
   int? _retryPage;
   var _hasMore = false;
@@ -1508,14 +1513,15 @@ class _AlbumViewState extends State<AlbumView> {
 
   Future<void> _load(int page) async {
     if (page > 1 && _loading) return;
+    final request = ++_request;
     setState(() {
       _loading = true;
       _error = null;
       if (page == 1) _episodes.clear();
     });
     try {
-      final result = await widget.api.fetchAlbumPage(widget.album.id, page: page);
-      if (!mounted) return;
+      final result = await widget.api.fetchAlbumPage(widget.album.id, page: page, ascending: _ascending);
+      if (!mounted || request != _request) return;
       setState(() {
         _episodes.addAll(result.episodes);
         _page = page;
@@ -1527,7 +1533,7 @@ class _AlbumViewState extends State<AlbumView> {
         if (mounted) _tryLoadMore();
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         _error = error;
         _retryPage = page;
@@ -1583,6 +1589,15 @@ class _AlbumViewState extends State<AlbumView> {
                 ],
               ),
               const SizedBox(height: 16),
+              if (!isCustomAlbumId(album.id))
+                Align(alignment: Alignment.centerRight, child: TextButton.icon(
+                  onPressed: () {
+                    _ascending = !_ascending;
+                    _load(1);
+                  },
+                  icon: const Icon(Icons.swap_vert),
+                  label: Text(_ascending ? '最早优先' : '最新优先'),
+                )),
               if (_loading && _episodes.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 32), child: Center(child: Text('正在加载节目…'))),
               for (final episode in _episodes)
                 EpisodeRow(
@@ -1638,6 +1653,7 @@ class FavoritesView extends StatelessWidget {
     required this.favoriteIds,
     required this.updatedAlbums,
     this.onPlayEpisode,
+    this.updates,
     this.miniPlayerHeight = 0,
     required this.onBack,
     required this.onBrowse,
@@ -1649,6 +1665,7 @@ class FavoritesView extends StatelessWidget {
   final List<int> favoriteIds;
   final List<Album> updatedAlbums;
   final ValueChanged<Episode>? onPlayEpisode;
+  final Widget? updates;
   final double miniPlayerHeight;
   final VoidCallback onBack;
   final VoidCallback onBrowse;
@@ -1677,24 +1694,7 @@ class FavoritesView extends StatelessWidget {
                 const SizedBox(height: 20),
               ],
               SectionHeading(title: '专辑收藏', count: favorites.length),
-              if (updatedAlbums.isNotEmpty)
-                Container(
-                  margin: const EdgeInsets.only(bottom: 20),
-                  padding: const EdgeInsets.only(bottom: 16),
-                  decoration: BoxDecoration(border: Border(bottom: BorderSide(color: palette.line))),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      SectionHeading(title: '有更新', count: updatedAlbums.length, titleColor: palette.tealDark),
-                      AlbumGrid(
-                        albums: updatedAlbums,
-                        favoriteIds: favoriteIds,
-                        onOpenAlbum: onOpenAlbum,
-                        onToggleFavorite: onToggleFavorite,
-                      ),
-                    ],
-                  ),
-                ),
+              if (updatedAlbums.isNotEmpty && updates != null) updates!,
               if (favorites.isEmpty)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 48),
